@@ -284,7 +284,7 @@
                 <el-col :span="24">
                   <el-form-item :label="$t('errorCodes.formLabels.optionSettings')">
                     <el-checkbox-group v-model="booleanOptions" @change="handleBooleanOptionsChange" class="boolean-options-group">
-                      <el-checkbox label="is_axis_error">{{ $t('errorCodes.checkboxLabels.isAxisError') }}</el-checkbox>
+                      <el-checkbox label="is_arm_error">{{ $t('errorCodes.checkboxLabels.isAxisError') }}</el-checkbox>
                       <span class="checkbox-divider"></span>
                       <el-checkbox label="for_expert">{{ $t('errorCodes.checkboxLabels.forExpert') }}</el-checkbox>
                       <span class="checkbox-divider"></span>
@@ -1358,8 +1358,7 @@ export default {
     // 处理布尔选项变化
     const handleBooleanOptionsChange = (values) => {
       // 根据checkbox的选中状态更新表单值
-      errorCodeForm.is_axis_error = values.includes('is_axis_error')
-      errorCodeForm.is_arm_error = false
+      errorCodeForm.is_arm_error = values.includes('is_arm_error')
       errorCodeForm.for_expert = values.includes('for_expert')
       errorCodeForm.for_novice = values.includes('for_novice')
       errorCodeForm.related_log = values.includes('related_log')
@@ -1394,7 +1393,7 @@ export default {
     // 从表单值初始化布尔选项
     const initBooleanOptions = () => {
       const options = []
-      if (errorCodeForm.is_axis_error) options.push('is_axis_error')
+      if (errorCodeForm.is_arm_error) options.push('is_arm_error')
       if (errorCodeForm.for_expert) options.push('for_expert')
       if (errorCodeForm.for_novice) options.push('for_novice')
       if (errorCodeForm.related_log) options.push('related_log')
@@ -1746,9 +1745,6 @@ export default {
           // 将数据库中的处理措施值（可能是任何语言的翻译）转换为英文键值
           // 以便 getSolutionDisplay 函数能根据系统语言正确显示翻译
           errorCodeForm[key] = convertSolutionToKey(row[key])
-        } else if (key === 'is_arm_error') {
-          // 前端不显示，编辑时默认 false
-          errorCodeForm[key] = false
         } else if (row[key] !== undefined) {
           errorCodeForm[key] = row[key]
         }

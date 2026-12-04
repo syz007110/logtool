@@ -476,94 +476,7 @@ const cleanupCompletedTasks = () => {
   }
 };
 
-function parseLogTimeToken(token) {
-  const raw = String(token || '').trim();
-  if (!/^\d{10,12}$/.test(raw)) return NaN;
-  const normalized = raw.length === 10 ? `${raw}00` : raw;
-  const candidates = [normalized];
-  // MySQL generated column currently LPADs 10-digit token to 12 digits.
-  // e.g. 2025020311 -> 002025020311. Recover by taking the last 10 digits.
-  if (normalized.length === 12 && normalized.startsWith('00')) {
-    candidates.push(`${normalized.slice(2)}00`);
-  }
-  for (const c of candidates) {
-    const y = Number(c.slice(0, 4));
-    const m = Number(c.slice(4, 6)) - 1;
-    const d = Number(c.slice(6, 8));
-    const hh = Number(c.slice(8, 10));
-    const mm = Number(c.slice(10, 12));
-    if (!Number.isFinite(y) || y < 2000 || y > 2100) continue;
-    const ms = new Date(y, m, d, hh, mm, 0).getTime();
-    if (Number.isFinite(ms)) return ms;
-  }
-  return NaN;
-}
-
-function resolveLogTimeMs(log) {
-  const fromToken = parseLogTimeToken(log?.file_time_token);
-  if (Number.isFinite(fromToken)) return fromToken;
-  const y = Number(log?.file_year);
-  const mo = Number(log?.file_month);
-  const d = Number(log?.file_day);
-  const h = Number(log?.file_hour);
-  if ([y, mo, d, h].every((v) => Number.isFinite(v))) {
-    const fromYmdh = new Date(y, mo - 1, d, h, 0, 0).getTime();
-    if (Number.isFinite(fromYmdh)) return fromYmdh;
-  }
-  const fromUpload = new Date(log?.upload_time || '').getTime();
-  if (Number.isFinite(fromUpload)) return fromUpload;
-  return Number(log?.id) || 0;
-}
-
-function resolveLogHourSlot(log) {
-  const y = Number(log?.file_year);
-  const mo = Number(log?.file_month);
-  const d = Number(log?.file_day);
-  const h = Number(log?.file_hour);
-  if ([y, mo, d, h].every((v) => Number.isFinite(v))) {
-    return Date.UTC(y, mo - 1, d, h, 0, 0, 0) / (60 * 60 * 1000);
-  }
-  const fromToken = parseLogTimeToken(log?.file_time_token);
-  if (Number.isFinite(fromToken)) return Math.floor(fromToken / (60 * 60 * 1000));
-  return NaN;
-}
-
-function groupLogsByDeviceContinuity(logs) {
-  const sorted = [...(logs || [])].sort((a, b) => {
-    const at = resolveLogHourSlot(a);
-    const bt = resolveLogHourSlot(b);
-    if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return at - bt;
-    const atMs = resolveLogTimeMs(a);
-    const btMs = resolveLogTimeMs(b);
-    if (atMs !== btMs) return atMs - btMs;
-    return Number(a.id) - Number(b.id);
-  });
-  const groups = [];
-  let current = [];
-  for (const log of sorted) {
-    if (current.length === 0) {
-      current.push(log);
-      continue;
-    }
-    const prev = current[current.length - 1];
-    const sameDevice = String(prev.device_id || '') === String(log.device_id || '');
-    const prevHour = resolveLogHourSlot(prev);
-    const currentHour = resolveLogHourSlot(log);
-    const hasHourSlots = Number.isFinite(prevHour) && Number.isFinite(currentHour);
-    // 仅使用日志文件时间（file_year/month/day/hour）判定连续性：
-    // 同小时或相邻小时视为同一连续分组；否则拆分为新分组。
-    const isContinuousByHour = hasHourSlots && (currentHour === prevHour || currentHour === prevHour + 1);
-    const isContinuous = isContinuousByHour;
-    if (!sameDevice || !isContinuous) {
-      groups.push(current);
-      current = [log];
-    } else {
-      current.push(log);
-    }
-  }
-  if (current.length > 0) groups.push(current);
-  return groups;
-}
+const { fetchLogEntryTimeBounds, groupLogsByEntryTime } = require('../utils/surgeryLogContinuity');
 
 function applyDbTimeLiterals(row) {
   const out = { ...row };
@@ -1184,7 +1097,8 @@ const analyzeByLogIds = async (req, res) => {
       return handleSeriesCapabilityError(res, capErr);
     }
 
-    const groups = groupLogsByDeviceContinuity(selectedLogs);
+    const entryBounds = await fetchLogEntryTimeBounds(numericLogIds);
+    const groups = groupLogsByEntryTime(selectedLogs, entryBounds);
     const jobs = [];
     const requestId = `surgery-req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const requestLogIdsSorted = [...numericLogIds].sort((a, b) => a - b);
@@ -1300,14 +1214,30 @@ const analyzeByDeviceRange = async (req, res) => {
       return handleSeriesCapabilityError(res, capErr);
     }
 
+    const fileTimeValue = Sequelize.literal(`
+      (COALESCE(file_year, 0) * 100000000) +
+      (COALESCE(file_month, 0) * 1000000) +
+      (COALESCE(file_day, 0) * 10000) +
+      (COALESCE(file_hour, 0) * 100) +
+      COALESCE(file_minute, 0)
+    `);
+    const toFileTimeBound = (date) => (
+      (date.getFullYear() * 100000000) +
+      ((date.getMonth() + 1) * 1000000) +
+      (date.getDate() * 10000) +
+      (date.getHours() * 100) +
+      date.getMinutes()
+    );
     const logs = await Log.findAll({
       where: {
         device_id: String(deviceId),
         status: 'parsed',
-        upload_time: { [Op.between]: [start, end] }
+        [Op.and]: [
+          Sequelize.where(fileTimeValue, { [Op.between]: [toFileTimeBound(start), toFileTimeBound(end)] })
+        ]
       },
       attributes: ['id'],
-      order: [['upload_time', 'ASC']]
+      order: [[fileTimeValue, 'ASC'], ['id', 'ASC']]
     });
     const logIds = logs.map((item) => item.id);
     if (logIds.length === 0) {
