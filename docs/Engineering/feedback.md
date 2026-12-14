@@ -1,8 +1,8 @@
 ---
 title: 用户反馈
-status: pending-design
+status: draft
 created: 2026-11-04
-updated: 2026-11-04
+updated: 2026-12-02
 related: [storage-and-attachments.md, audit.md]
 ---
 
@@ -10,11 +10,73 @@ related: [storage-and-attachments.md, audit.md]
 
 ## 目标与范围
 
+收集、查看和跟进用户反馈，使产品问题和改进建议具有可追踪的处理记录。
+
+- 支持提交反馈、查看反馈列表与详情，以及由有权限人员更新处理状态或回复；附件能力与存储规范保持一致。
+- 反馈应记录提交人、时间、内容、状态和处理信息；关键管理操作需纳入审计。
+
 ## 非目标与后续阶段
+
+- 现有材料未定义反馈分类、优先级、SLA、通知和与 Jira 的联动，不作假设，待确认。
 
 ## 前端 UI 与交互
 
+- 用户侧提供易发现的反馈入口和提交结果提示；管理侧提供筛选、详情和处理记录。
+- 如支持附件，应展示上传状态、预览/下载入口和失败原因。
+
+## 需求来源
+
+- 当前反馈路由及反馈列表/详情页面仅用于核对已有功能；没有额外可迁移的历史详细需求。
+
+
+## 本轮补充需求与待确认行为（2026-12-02）
+
+以下从历史文档与当前代码补充。历史要求、代码现状和疑问分别注明；本节供用户核对，不自动替换上文需求。
+
+- FB-B01：代码现状：标题必填最多 100 字、描述必填最多 500 字；最多 3 张 JPEG/PNG/WebP，每张 2 MB。
+- FB-B02：状态为 open/in_progress/resolved；列表按状态筛选、创建时间倒序分页，详情展示正文和图片。
+- FB-B03：现有列表和详情未按提交人筛选，状态更新只要求登录；谁可查看与处理他人反馈需明确。
+- FB-B04：上文回复和处理记录属于目标描述，当前路由仅创建/列表/详情/改状态，不能认定回复已实现。
+
+### 历史需求原文（按来源保留）
+
+原文可能含旧方案、未决问题、技术草案或相互冲突的版本；保留用于核对，不表示已确认或已实现。仅增加引用缩进并移除行尾空格。
+
+<details>
+<summary>初版详细设计.md（原文件第 23–25 行）</summary>
+
+来源：[初版详细设计.md](../初版详细设计.md)
+
+> - 全局看板：查看现有的用户数量、故障码数量、日志条目数量；
+> - 缺陷反馈：反馈现有缺陷
+> - 账户信息：个人的账户信息（邮箱和密码的修改）
+
+</details>
+
 # 2. 技术方案
+
+## 本轮现有实现核对（2026-12-02）
+
+静态阅读源码与接口；未连接生产数据库，未执行业务验收。以下为当前实现，目标方案待需求确认后补充。
+
+### 现有行为
+
+- 反馈控制器直接创建 Feedback/FeedbackImage，初始 open，图片落本地并返回 static URL。
+- 路由没有专用管理权限检查，状态更新只验证允许状态与记录存在。
+
+### 差异与待工程化事项
+
+- 创建中的正文与图片记录未统一事务，失败暂存清理和静态访问范围需要设计。
+- 错误文案存在硬编码中文；需遵循 i18n。
+
+### 实现证据入口
+
+- [backend/src/routes/feedback.js](../../backend/src/routes/feedback.js)
+- [backend/src/controllers/feedbackController.js](../../backend/src/controllers/feedbackController.js)
+- [frontend/src/views/Feedback.vue](../../frontend/src/views/Feedback.vue)
+- [frontend/src/views/FeedbackList.vue](../../frontend/src/views/FeedbackList.vue)
+- [frontend/src/views/FeedbackDetail.vue](../../frontend/src/views/FeedbackDetail.vue)
+
 
 ## 数据与接口设计
 
@@ -31,4 +93,15 @@ related: [storage-and-attachments.md, audit.md]
 ## 审计与运行日志
 
 # 3. 验收标准与测试
+
+## 本轮验证清单（未执行）
+
+本轮未定位到足以证明本功能整体通过的专属测试证据；不据此断言仓库完全没有相关测试。
+
+待验证场景：
+
+- FB-V01：100/500 字、3 张/2 MB 边界。状态：待需求确认/待验证。
+- FB-V02：他人反馈查看和状态更新。状态：待需求确认/待验证。
+- FB-V03：正文图片部分失败。状态：待需求确认/待验证。
+- FB-V04：非法状态与详情不存在。状态：待需求确认/待验证。
 

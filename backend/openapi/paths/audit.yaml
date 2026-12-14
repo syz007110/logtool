@@ -41,7 +41,8 @@
     summary: 导出审计记录
     description: |
       按筛选条件导出 UTF-8 CSV 文件。首期为同步导出，单次导出不得超过服务端配置的最大记录数。
-      成功导出后，服务端必须记录 AUDIT.LOGS_EXPORTED 审计事件；超过导出上限时不得静默截断。
+      成功或业务失败时，服务端必须记录 AUDIT.LOGS_EXPORTED 审计事件；超过导出上限时不得静默截断。
+      若应写入的成功或失败审计写入失败，返回通用 500 错误，不返回 CSV 或原业务错误。
     operationId: exportAuditLogs
     security:
       - bearerAuth: []

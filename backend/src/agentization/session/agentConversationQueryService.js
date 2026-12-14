@@ -1,4 +1,5 @@
 const { postgresqlSequelize } = require('../../config/postgresql');
+const { maskDeviceKeys, redactKeyMetadata } = require('../../utils/deviceKeyFormat');
 const { generateUlid } = require('../../utils/idGenerators');
 const { normalizeStoredMessageType, isPipelineMessageType } = require('./conversationMessageTypes');
 const { getAgentFixedT, resolveAgentLng } = require('../utils/agentI18n');
@@ -244,7 +245,7 @@ async function listConversationsForUser(userId, options = {}) {
       status: String(row.status || ''),
       turnCount: Number(row.turn_count || 0),
       tokenCount: Number(row.token_count || 0),
-      title: truncateTitle(titleSource),
+      title: truncateTitle(maskDeviceKeys(titleSource)),
       createdAt: row.created_at,
       updatedAt: row.last_message_at || row.latest_message_at || row.updated_at || row.created_at,
       latestMessageAt: row.latest_message_at || row.last_message_at || null,
@@ -333,7 +334,7 @@ async function listMessagesForConversation(userId, instanceId, options = {}) {
         const toolTraces = Array.isArray(responsePayload.toolTraces)
           ? responsePayload.toolTraces
           : (Array.isArray(payload.toolTraces) ? payload.toolTraces : []);
-        return {
+        return redactKeyMetadata({
           id: String(row.message_id || row.id),
           messageId: String(row.message_id || ''),
           role: String(row.role || ''),
@@ -342,7 +343,7 @@ async function listMessagesForConversation(userId, instanceId, options = {}) {
           attachments: parseAttachments(row.attachments),
           createdAt: row.created_at,
           toolTraces
-        };
+        });
       })
   };
 }

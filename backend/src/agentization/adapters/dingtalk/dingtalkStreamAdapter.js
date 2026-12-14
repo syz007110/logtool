@@ -1,4 +1,5 @@
 const { buildMessageInputFromDingtalk } = require('./buildMessageInputFromDingtalk');
+const { maskDeviceKeys } = require('../../../utils/deviceKeyFormat');
 const { buildMarkdownMessageBody, buildSystemMarkdownText } = require('../../delivery/dingtalkOutboundService');
 
 function buildDingtalkUserVisibleText(result) {
@@ -100,12 +101,12 @@ async function renderError({ error, outbound }) {
   if (!outbound || typeof outbound.send !== 'function') return;
   if (String(error?.code || '').trim().toUpperCase() === 'INSTANCE_INACTIVE') {
     await outbound.send(buildMarkdownMessageBody(
-      buildSystemMarkdownText(String(error?.message || error), '会话状态变更'),
+      buildSystemMarkdownText(maskDeviceKeys(error?.message || error), '会话状态变更'),
       '会话状态变更'
     ));
     return;
   }
-  await outbound.send(buildMarkdownMessageBody(`处理失败: ${String(error?.message || error)}`));
+  await outbound.send(buildMarkdownMessageBody(`处理失败: ${maskDeviceKeys(error?.message || error)}`));
 }
 
 module.exports = {

@@ -2,5 +2,6 @@
   "enabledCssSnippets": [
     "mermaid",
     "table-fit"
-  ]
+  ],
+  "showRibbon": true
 }

@@ -31,7 +31,13 @@ function resolveToolDescription(raw, sourceFilePath) {
   const descriptionFile = String(raw?.descriptionFile || '').trim();
   if (!descriptionFile) return inline;
   const mdPath = path.resolve(path.dirname(sourceFilePath), descriptionFile);
-  const external = readText(mdPath).trim();
+  let external;
+  try {
+    external = readText(mdPath).trim();
+  } catch (error) {
+    if (inline && error.code === 'ENOENT') return inline;
+    throw error;
+  }
   if (!inline) return external;
   if (!external) return inline;
   return `${inline}\n\n${external}`.trim();

@@ -9,7 +9,8 @@ const { sequelize } = require('./index');
 const DeviceModelDict = sequelize.define('device_model_dict', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
   device_model: { type: DataTypes.STRING(100), allowNull: false },
-  series_id: { type: DataTypes.INTEGER, allowNull: true },
+  series_id: { type: DataTypes.INTEGER, allowNull: false },
+  number_digits: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 3 },
   is_active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
   created_at: { type: DataTypes.DATE, defaultValue: DataTypes.NOW },
   updated_at: { type: DataTypes.DATE, defaultValue: DataTypes.NOW }

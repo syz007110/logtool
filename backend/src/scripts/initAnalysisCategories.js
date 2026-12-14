@@ -41,10 +41,6 @@ async function initCategories() {
     await sequelize.authenticate();
     console.log('✅ 数据库连接成功');
 
-    // 同步模型（创建表，如果不存在）
-    await AnalysisCategory.sync();
-    console.log('✅ 分析分类表已准备就绪');
-
     // 逐个插入或更新分类
     for (const category of categories) {
       const [instance, created] = await AnalysisCategory.findOrCreate({

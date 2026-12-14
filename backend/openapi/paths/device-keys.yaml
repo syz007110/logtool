@@ -1,0 +1,166 @@
+/device-key-lookups:
+  post:
+    tags: &tags [Device Master Data]
+    security: &auth [{ bearerAuth: [] }]
+    x-required-permission: device:read
+    summary: 按密钥和可选时点查找唯一设备，不需要日志文件
+    requestBody: &lookupBody
+      required: true
+      content: { application/json: { schema: { $ref: '../schemas/device-keys.yaml#/Lookup' } } }
+    responses:
+      '200': { $ref: './devices.yaml#/~1devices~1resolve/get/responses/200' }
+      '400': &invalid
+        description: DEVICE_KEY_INVALID（密钥格式）或 INVALID_INPUT（日期、区间或其他参数）。
+        content: { application/json: { schema: { $ref: '../schemas/device-keys.yaml#/KeyError' } } }
+      '401': &unauthorized { description: 未认证 }
+      '403': &forbidden { description: 无所需权限 }
+      '404': { description: DEVICE_KEY_NOT_FOUND，查询小时没有有效记录。 }
+      '409': { description: DEVICE_KEY_AMBIGUOUS，历史记录不唯一。 }
+      '429': &limited { description: 已达到用户或 IP 查询频率上限。 }
+
+/devices/{id}/keys:
+  parameters:
+    - &deviceId { name: id, in: path, required: true, schema: { type: integer, minimum: 1 }, description: 内部设备 ID。 }
+  get:
+    tags: *tags
+    security: *auth
+    x-required-permission: device:read
+    summary: 分页列出设备密钥历史（脱敏）
+    parameters:
+      - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+      - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+    responses:
+      '200':
+        description: 按起始时间排序，返回 camelCase 字段和脱敏密钥。
+        content: { application/json: { schema: { $ref: '../schemas/device-keys.yaml#/KeyPage' } } }
+      '401': *unauthorized
+      '403': *forbidden
+      '404': &missing { description: 设备或该设备下的密钥记录不存在。 }
+  post:
+    tags: *tags
+    security: *auth
+    x-required-permission: device:update
+    summary: 分配密钥，按小时使用半开区间 [起始, 结束)，结束为空表示永久
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: '../schemas/device-keys.yaml#/KeyFields' }
+              - { required: [keyValue, validFrom] }
+    responses:
+      '201': &keyResult
+        description: 已保存，返回脱敏记录。
+        content: { application/json: { schema: { $ref: '../schemas/device-keys.yaml#/KeyResult' } } }
+      '400': *invalid
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *missing
+      '409': &overlap
+        description: DEVICE_KEY_INTERVAL_OVERLAP；otherDevice 表示该密钥已分配给其他设备，sameDevice 表示本设备已有密钥。原记录保留。
+        content: { application/json: { schema: { $ref: '../schemas/device-keys.yaml#/KeyError' } } }
+
+/devices/{id}/keys/{keyId}:
+  parameters:
+    - *deviceId
+    - &keyId { name: keyId, in: path, required: true, schema: { type: integer, minimum: 1 } }
+  patch:
+    tags: *tags
+    security: *auth
+    x-required-permission: device:update
+    summary: 编辑密钥；省略 keyValue 保留原密钥及解密拼写
+    requestBody: &keyEdit
+      required: true
+      content: { application/json: { schema: { $ref: '../schemas/device-keys.yaml#/KeyFields' } } }
+    responses:
+      '200': *keyResult
+      '400': *invalid
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *missing
+      '409': *overlap
+  delete:
+    tags: *tags
+    security: *auth
+    x-required-permission: device:update
+    summary: 删除设备密钥记录
+    responses:
+      '204': { description: 已删除。 }
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *missing
+
+/logs/auto-fill/device-id:
+  post:
+    tags: *tags
+    security: *auth
+    x-required-permission: log:upload
+    summary: 仅当所有文件小时均命中同一内部设备时补全公共编号
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [key, fileNames]
+            properties:
+              key: { $ref: '../schemas/device-keys.yaml#/KeyInput' }
+              fileNames: { $ref: '../schemas/device-keys.yaml#/FileNames' }
+    responses:
+      '200':
+        description: 缺少归属或跨设备交接返回空字段。
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceNumber, seriesId, deviceModelId]
+              properties:
+                deviceNumber: { type: [string, 'null'] }
+                seriesId: { type: [integer, 'null'] }
+                deviceModelId: { type: [integer, 'null'] }
+      '400': *invalid
+      '401': *unauthorized
+      '403': *forbidden
+      '409': { description: DEVICE_KEY_AMBIGUOUS，某个小时有多个有效归属。 }
+      '429': *limited
+
+/logs/auto-fill/key:
+  post:
+    tags: *tags
+    security: *auth
+    x-required-permission: log:upload
+    summary: 按系列、设备编号和文件小时检查库存密钥是否可用
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [seriesId, deviceNumber, fileNames]
+            properties:
+              seriesId: { type: integer, minimum: 1 }
+              deviceNumber: { type: string }
+              fileNames: { $ref: '../schemas/device-keys.yaml#/FileNames' }
+    responses:
+      '200':
+        description: 每个文件小时都有库存密钥才返回 true；实际上传由服务端逐文件取钥。
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [available], properties: { available: { type: boolean } } } } }
+      '400': *invalid
+      '401': *unauthorized
+      '403': *forbidden
+/logs/auto-fill/device-model:
+  get:
+    tags: *tags
+    security: *auth
+    x-required-permission: log:upload
+    summary: 按系列和设备编号补全型号
+    parameters:
+      - { name: deviceNumber, in: query, required: true, schema: { type: string } }
+      - { name: seriesId, in: query, required: true, schema: { type: integer, minimum: 1 } }
+    responses:
+      '200': { description: 返回 deviceModel、deviceModelId、seriesId；未找到时均为 null。 }
+      '400': *invalid
+      '401': *unauthorized
+      '403': *forbidden
+

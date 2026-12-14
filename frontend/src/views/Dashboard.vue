@@ -157,8 +157,8 @@
               </el-avatar>
               <div v-if="!collapsed" class="user-info-content">
                 <div class="user-details">
-                  <span class="username-text">{{ currentUser?.username || 'User' }}</span>
-                  <span class="role-text">{{ getRoleDisplayName(currentUser?.role) }}</span>
+                  <span class="username-text">{{ currentUser?.displayName || currentUser?.username || $t('shared.unknown') }}</span>
+                  <span v-if="roleNames" class="role-text">{{ roleNames }}</span>
                 </div>
                 <el-icon class="chevron-icon"><ArrowDown /></el-icon>
               </div>
@@ -258,6 +258,7 @@
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { getCurrentLocale, loadLocaleMessages } from '../i18n'
 import { useI18n } from 'vue-i18n'
+import { getAccountRoleNames } from '@/utils/accountRoleNames'
 import { useStore } from 'vuex'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
@@ -340,7 +341,7 @@ export default {
     const canAccessUsers = computed(() => hasPermission('user:read'))
     const canAccessRoles = computed(() => hasPermission('role:read'))
     const canAccessDevices = computed(() => hasPermission('device:read'))
-    const canAccessHistory = computed(() => hasPermission('history:read_all') || hasPermission('history:read_own'))
+    const canAccessHistory = computed(() => hasPermission('audit:read') || hasPermission('audit:export'))
     const canAccessMonitoring = computed(() => hasPermission('system:monitor'))
     const showSystemManagementMenu = computed(() =>
       canAccessUsers.value ||
@@ -494,17 +495,8 @@ export default {
     
     const currentUser = computed(() => store.getters['auth/currentUser'])
     
-    // 获取角色显示名称
-    const getRoleDisplayName = (role) => {
-      if (!role) return ''
-      const roleMap = {
-        admin: t('users.roleAdmin'),
-        expert: t('users.roleExpert'),
-        user: t('users.roleUser')
-      }
-      return roleMap[role] || role
-    }
-    
+    const roleNames = computed(() => getAccountRoleNames(currentUser.value, t).map(role => role.label).join(' · '))
+
     const getPageTitleKey = computed(() => {
       const nameMap = {
         ErrorCodes: 'errorCodes.title',
@@ -582,7 +574,7 @@ export default {
       const isEnglish = String(currentLang).startsWith('en')
       return (store.getters['seriesContext/seriesList'] || []).map((item) => ({
         ...item,
-        label: isEnglish ? (item.series_name_en || item.series_name_zh || item.series_code) : (item.series_name_zh || item.series_name_en || item.series_code)
+        label: isEnglish ? (item.nameEn || item.nameZh || item.code) : (item.nameZh || item.nameEn || item.code)
       }))
     })
 
@@ -592,9 +584,9 @@ export default {
       const item = currentSeries.value
       if (!item) return ''
       const isEnglish = String(locale.value || 'zh-CN').startsWith('en')
-      return isEnglish ? (item.series_name_en || item.series_name_zh || item.series_code) : (item.series_name_zh || item.series_name_en || item.series_code)
+      return isEnglish ? (item.nameEn || item.nameZh || item.code) : (item.nameZh || item.nameEn || item.code)
     })
-    const currentSeriesCode = computed(() => String(currentSeries.value?.series_code || '').trim().toUpperCase())
+    const currentSeriesCode = computed(() => String(currentSeries.value?.code || '').trim().toUpperCase())
     const seriesDataAttr = computed(() => {
       if (currentSeriesCode.value === 'SR') return 'sr'
       if (currentSeriesCode.value === 'SA') return 'sa'
@@ -611,7 +603,7 @@ export default {
     }
 
     const getSeriesButtonClass = (item) => {
-      const code = String(item?.series_code || '').trim().toUpperCase()
+      const code = String(item?.code || '').trim().toUpperCase()
       const isActive = item?.id === currentSeriesId.value
       return {
         'series-context-button--sr': code === 'SR',
@@ -875,7 +867,7 @@ export default {
       canAccessMonitoring,
       showSystemManagementMenu,
       currentUser,
-      getRoleDisplayName,
+      roleNames,
       getPageTitleKey,
       pageTitle,
       handleUserCommand,

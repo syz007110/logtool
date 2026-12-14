@@ -1,5 +1,7 @@
 const { createLogUploadJob, createUploadError } = require('./logUploadService');
-const { resolveAttachmentUploadPreparation } = require('./attachmentUploadPreparationResolver');
+const { normalizePreparedFiles, resolveAttachmentUploadPreparation } = require('./attachmentUploadPreparationResolver');
+const { readScanKey } = require('./attachmentScanKey');
+const { taskAuditContext } = require('../audit/taskAuditContext');
 const { createAgentAsyncToolTask } = require('./agentAsyncToolTaskService');
 const { generateUlid } = require('../utils/idGenerators');
 const {
@@ -70,16 +72,6 @@ function validateQueryArgs(args = {}) {
   };
 }
 
-function normalizePreparedFiles(files = []) {
-  return (Array.isArray(files) ? files : [])
-    .map((item) => ({
-      sourceFilePath: normalizeName(item?.sourceFilePath),
-      originalName: normalizeName(item?.originalName),
-      attachmentAssetId: normalizeName(item?.attachmentAssetId) || null
-    }))
-    .filter((item) => item.sourceFilePath && item.originalName);
-}
-
 function resolveCurrentAttachmentStatus(request = {}) {
   const status = request?.context?.attachmentStatus
     && typeof request.context.attachmentStatus === 'object'
@@ -115,27 +107,18 @@ function pickPreparedFilesByOriginalNames(originalNames = [], attachmentStatus =
   return matchedFiles;
 }
 
-async function resolveUploadPreparation({ args = {}, attachmentStatus = null, preparedFiles = [] }) {
+async function resolveUploadPreparation({ args = {}, attachmentStatus = null, preparedFiles = [], auditContext }) {
   const uploadPreparation = attachmentStatus?.uploadPreparation
     && typeof attachmentStatus.uploadPreparation === 'object'
     ? attachmentStatus.uploadPreparation
     : {};
   return resolveAttachmentUploadPreparation({
     files: preparedFiles,
+    auditContext,
     explicitDeviceId: normalizeName(args.deviceId).toUpperCase() || undefined,
     explicitDecryptKey: normalizeName(args.decryptKey) || undefined,
-    explicitDeviceModelId: uploadPreparation.resolvedDeviceModelId,
     explicitSeriesId: uploadPreparation.resolvedSeriesId,
-    fallbackResolvedDeviceId: normalizeName(uploadPreparation.resolvedDeviceId).toUpperCase() || undefined,
-    fallbackResolvedDecryptKey: normalizeName(uploadPreparation.resolvedDecryptKey) || undefined,
-    fallbackResolvedDeviceModelId: uploadPreparation.resolvedDeviceModelId,
-    fallbackResolvedSeriesId: uploadPreparation.resolvedSeriesId,
-    deviceIdCandidates: [
-      normalizeName(uploadPreparation.resolvedDeviceId).toUpperCase()
-    ].filter(Boolean),
-    detectedKeys: [
-      normalizeName(uploadPreparation.resolvedDecryptKey)
-    ].filter(Boolean).map((value) => ({ value }))
+    keySourceRef: uploadPreparation.keySourceRef
   });
 }
 
@@ -171,7 +154,8 @@ async function uploadLogFromAgentAttachment(args = {}, request = {}, execution =
   const updatedAttachmentStatus = await resolveUploadPreparation({
     args: validated,
     attachmentStatus,
-    preparedFiles
+    preparedFiles,
+    auditContext: taskAuditContext(request.user?.id, request.requestId)
   });
 
   const uploadPreparation = updatedAttachmentStatus?.uploadPreparation
@@ -189,12 +173,8 @@ async function uploadLogFromAgentAttachment(args = {}, request = {}, execution =
   }
 
   const resolvedDeviceId = normalizeName(uploadPreparation.resolvedDeviceId).toUpperCase();
-  const resolvedDecryptKey = normalizeName(uploadPreparation.resolvedDecryptKey);
   const resolvedDeviceModelId = Number(uploadPreparation.resolvedDeviceModelId || 0) || null;
   const resolvedSeriesId = Number(uploadPreparation.resolvedSeriesId || 0) || null;
-  if (!resolvedDeviceId && !resolvedDecryptKey) {
-    throw createServiceError('UPLOAD_CONTEXT_MISSING', '缺少 deviceId 或 decryptKey，无法执行日志上传');
-  }
 
   const taskId = `agent_log_upload_${generateUlid()}`;
   await createAgentAsyncToolTask({
@@ -218,7 +198,7 @@ async function uploadLogFromAgentAttachment(args = {}, request = {}, execution =
   });
 
   const jobRefs = [];
-  for (const file of preparedFiles) {
+  for (const file of uploadPreparation.files) {
     let uploadResult = null;
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -227,9 +207,10 @@ async function uploadLogFromAgentAttachment(args = {}, request = {}, execution =
         originalName: file.originalName,
         attachmentAssetId: file.attachmentAssetId,
         deviceId: resolvedDeviceId,
+        deviceRefId: uploadPreparation.resolvedDeviceRefId,
         deviceModelId: resolvedDeviceModelId,
         seriesId: resolvedSeriesId,
-        decryptKey: resolvedDecryptKey || null,
+        decryptKey: validated.decryptKey || await readScanKey(file.keySourceRef),
         source: 'agent-upload',
         uploaderId: request?.user?.id == null ? null : Number(request.user.id),
         channel: request?.channel?.type || 'agent',
@@ -239,7 +220,7 @@ async function uploadLogFromAgentAttachment(args = {}, request = {}, execution =
       });
     } catch (error) {
       if (error?.code) throw error;
-      throw createUploadError('LOG_UPLOAD_SUBMIT_FAILED', error?.message || '日志上传任务创建失败');
+      throw createUploadError('LOG_UPLOAD_SUBMIT_FAILED', '日志上传任务创建失败', 500);
     }
     jobRefs.push({
       jobId: String(uploadResult.jobId),

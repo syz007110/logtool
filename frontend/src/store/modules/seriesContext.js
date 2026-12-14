@@ -54,7 +54,7 @@ const actions = {
     commit('SET_LOADING', true)
     try {
       const response = await api.deviceSeries.getList()
-      const seriesList = response?.data?.series || []
+      const seriesList = response.data.items
       commit('SET_SERIES_LIST', seriesList)
 
       const exists = seriesList.some(item => item.id === state.currentSeriesId)
@@ -77,11 +77,11 @@ const getters = {
   currentSeries: state => state.seriesList.find(item => item.id === state.currentSeriesId) || null,
   isLoading: state => state.loading,
   currentSeriesCapabilities: (state, getters) => getters.currentSeries?.capabilities || {
-    motion_parse: false,
-    surgery_analyze: false
+    motionParse: false,
+    surgeryAnalyze: false
   },
-  canMotionParse: (state, getters) => readCapability(getters.currentSeries, 'motion_parse'),
-  canSurgeryAnalyze: (state, getters) => readCapability(getters.currentSeries, 'surgery_analyze')
+  canMotionParse: (state, getters) => readCapability(getters.currentSeries, 'motionParse'),
+  canSurgeryAnalyze: (state, getters) => readCapability(getters.currentSeries, 'surgeryAnalyze')
 }
 
 export default {

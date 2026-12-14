@@ -155,13 +155,11 @@ function defineAssociations() {
 
   // Device 与 DeviceKey 的一对多关联
   Device.hasMany(DeviceKey, {
-    sourceKey: 'device_id',
-    foreignKey: 'device_id',
+    foreignKey: 'device_ref_id',
     as: 'keys'
   });
   DeviceKey.belongsTo(Device, {
-    targetKey: 'device_id',
-    foreignKey: 'device_id',
+    foreignKey: 'device_ref_id',
     as: 'Device'
   });
 

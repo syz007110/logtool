@@ -13,6 +13,7 @@ const Surgery = require('../models/surgery');
 const SurgeryExportPending = require('../models/surgeryExportPending');
 const SurgeryAnalysisTaskMeta = require('../models/surgeryAnalysisTaskMeta');
 const SurgeryAnalyzer = require('../services/surgeryAnalyzer');
+const { deviceReferenceGuard } = require('../services/deviceReferenceGuard');
 const { Op, Sequelize } = require('sequelize');
 const { userHasDbPermission } = require('../middlewares/permission');
 const { CAPABILITIES } = require('../seriesStrategies/capabilities');
@@ -729,17 +730,20 @@ function sanitizeDifferencesForDisplay(differences) {
     }));
 }
 
-async function autoImportSurgeries(surgeries, userId) {
+async function autoImportSurgeries(surgeries, userId, { deviceId, deviceRefId } = {}) {
   const summary = { total: 0, imported: 0, pending: 0, failed: 0 };
   if (!Array.isArray(surgeries)) return summary;
   summary.total = surgeries.length;
 
   for (const surgery of surgeries) {
     try {
-      const postgresqlData = buildDbRowFromSurgery(surgery);
+      const row = buildDbRowFromSurgery(surgery);
+      if (deviceRefId != null && row.device_id === deviceId) row.device_ref_id = deviceRefId;
+      const postgresqlData = await deviceReferenceGuard.resolvePostgresReference(row);
       const existing = await Surgery.findOne({ where: { surgery_id: postgresqlData.surgery_id } });
       if (!existing) {
-        await Surgery.create(applyDbTimeLiterals(postgresqlData));
+        await deviceReferenceGuard.withPostgresReference(postgresqlData, (data, transaction) =>
+          Surgery.create(applyDbTimeLiterals(data), { transaction }));
         summary.imported += 1;
         continue;
       }
@@ -1168,7 +1172,7 @@ const analyzeByLogIds = async (req, res) => {
     const numericLogIds = Array.from(new Set(logIds.map((id) => Number(id)).filter((n) => Number.isFinite(n))));
     const selectedLogs = await Log.findAll({
       where: { id: { [Op.in]: numericLogIds } },
-      attributes: ['id', 'device_id', 'file_time_token', 'file_year', 'file_month', 'file_day', 'file_hour', 'upload_time']
+      attributes: ['id', 'device_id', 'device_ref_id', 'file_time_token', 'file_year', 'file_month', 'file_day', 'file_hour', 'upload_time']
     });
     if (selectedLogs.length === 0) {
       return res.status(404).json({ success: false, message: 'No logs found' });
@@ -1184,13 +1188,17 @@ const analyzeByLogIds = async (req, res) => {
       return handleSeriesCapabilityError(res, capErr);
     }
 
-    const groups = groupLogsByDeviceContinuity(selectedLogs);
+    const groups = await Promise.all(groupLogsByDeviceContinuity(selectedLogs).map(async group => {
+      const groupDeviceId = String(group[0].device_id || '').trim() || null;
+      const reference = await deviceReferenceGuard.resolvePostgresReferenceFromLogs(
+        { device_id: groupDeviceId || 'unknown' }, group.map(log => log.device_ref_id)
+      );
+      return { groupDeviceId, groupLogIds: group.map(log => log.id), reference };
+    }));
     const jobs = [];
     const requestId = `surgery-req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const requestLogIdsSorted = [...numericLogIds].sort((a, b) => a - b);
-    for (const group of groups) {
-      const groupDeviceId = String(group?.[0]?.device_id || '').trim() || null;
-      const groupLogIds = group.map((item) => item.id);
+    for (const { groupDeviceId, groupLogIds, reference } of groups) {
       const groupLogIdsSorted = [...groupLogIds].sort((a, b) => a - b);
       const isExactRetryGroup = Number.isFinite(Number(retryFailedGroupId))
         && requestLogIdsSorted.length === groupLogIdsSorted.length
@@ -1198,6 +1206,7 @@ const analyzeByLogIds = async (req, res) => {
       const job = await surgeryAnalysisQueue.add('analyze-surgeries', {
         logIds: groupLogIds,
         deviceId: groupDeviceId,
+        deviceRefId: reference.device_ref_id,
         retryFailedGroupId: isExactRetryGroup ? Number(retryFailedGroupId) : null,
         requestId,
         autoImport: autoImport === true,
@@ -1213,23 +1222,20 @@ const analyzeByLogIds = async (req, res) => {
       });
       jobs.push({
         job,
-        groupDeviceId,
-        groupLogIds
+        groupLogIds,
+        reference
       });
     }
 
-    if (typeof SurgeryAnalysisTaskMeta.ensureTable === 'function') {
-      await SurgeryAnalysisTaskMeta.ensureTable();
-    }
     for (const item of jobs) {
-      await SurgeryAnalysisTaskMeta.upsert({
+      await deviceReferenceGuard.withPostgresReference({
+        ...item.reference,
         queue_job_id: String(item.job.id),
         request_id: requestId,
-        device_id: item.groupDeviceId || 'unknown',
         source_log_ids: normalizeLogIdList(item.groupLogIds),
         status: 'queued',
         created_by: req.user.id
-      });
+      }, (data, transaction) => SurgeryAnalysisTaskMeta.upsert(data, { transaction }));
     }
 
     let removedRetryTaskMetaId = null;
@@ -1512,23 +1518,26 @@ const getAnalysisTaskStatus = async (req, res) => {
     const state = await job.getState();
     const progress = Number(await job.progress()) || 0;
     const mappedStatus = mapQueueStateToTaskStatus(state);
-    if (typeof SurgeryAnalysisTaskMeta.ensureTable === 'function') {
-      await SurgeryAnalysisTaskMeta.ensureTable();
-    }
     let meta = await SurgeryAnalysisTaskMeta.findOne({ where: { queue_job_id: queueJobId } });
     if (!meta && state !== 'completed') {
-      await SurgeryAnalysisTaskMeta.create({
-        queue_job_id: queueJobId,
-        request_id: String(job.data?.requestId || ''),
-        device_id: String(job.data?.deviceId || '').trim() || 'unknown',
-        source_log_ids: normalizeLogIdList(job.data?.logIds),
-        status: state === 'failed' ? 'failed' : 'queued',
-        created_by: Number.isFinite(Number(job.data?.userId)) ? Number(job.data?.userId) : null,
-        error_message: state === 'failed' ? (job.failedReason || 'Task failed') : null,
-        started_at: state === 'active' ? new Date() : null,
-        completed_at: state === 'failed' ? new Date() : null
-      });
-      meta = await SurgeryAnalysisTaskMeta.findOne({ where: { queue_job_id: queueJobId } });
+      try {
+        [meta] = await deviceReferenceGuard.withPostgresReference({
+          request_id: String(job.data?.requestId || ''),
+          device_id: String(job.data?.deviceId || '').trim() || 'unknown',
+          device_ref_id: job.data?.deviceRefId,
+          source_log_ids: normalizeLogIdList(job.data?.logIds),
+          status: state === 'failed' ? 'failed' : 'queued',
+          created_by: Number.isFinite(Number(job.data?.userId)) ? Number(job.data?.userId) : null,
+          error_message: state === 'failed' ? (job.failedReason || 'Task failed') : null,
+          started_at: state === 'active' ? new Date() : null,
+          completed_at: state === 'failed' ? new Date() : null
+        }, (defaults, transaction) => SurgeryAnalysisTaskMeta.findOrCreate({
+          where: { queue_job_id: queueJobId }, defaults, transaction
+        }));
+      } catch (error) {
+        // An old queue job can still report status even if its device cannot be safely attached.
+        if (!['DEVICE_NOT_FOUND', 'DEVICE_AMBIGUOUS'].includes(error.code)) throw error;
+      }
     }
 
     const payload = {
@@ -1625,9 +1634,6 @@ const getUserAnalysisTasks = async (req, res) => {
   try {
     const userId = req.user.id;
     const hasSurgeryReadPermission = await userHasDbPermission(userId, 'surgery:read');
-    if (typeof SurgeryAnalysisTaskMeta.ensureTable === 'function') {
-      await SurgeryAnalysisTaskMeta.ensureTable();
-    }
     const where = hasSurgeryReadPermission ? {} : { created_by: userId };
     const rows = await SurgeryAnalysisTaskMeta.findAll({
       where,
@@ -1766,11 +1772,16 @@ const resolvePendingExport = async (req, res) => {
       }
       if (!postgresqlData) return res.status(400).json({ success: false, message: 'Pending data invalid' });
       const existing = await Surgery.findOne({ where: { surgery_id: plain.surgery_id } });
-      if (existing) await existing.update(applyDbTimeLiterals(postgresqlData));
-      else await Surgery.create(applyDbTimeLiterals(postgresqlData));
+      await deviceReferenceGuard.withPostgresReference(postgresqlData, async (data, transaction) => {
+        const row = applyDbTimeLiterals(data);
+        if (existing) await existing.update(row, { transaction });
+        else await Surgery.create(row, { transaction });
+        await pending.destroy({ transaction });
+      }, { existing });
+    } else {
+      await pending.destroy();
     }
 
-    await pending.destroy();
     return res.json({ success: true, message: action === 'override' ? 'Override completed' : 'Pending discarded' });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Failed to resolve pending export', error: error.message });
@@ -2257,7 +2268,7 @@ const exportSingleSurgeryData = async (req, res) => {
 
     // Convert to PostgreSQL row shape.
     const Surgery = require('../models/surgery');
-    const postgresqlData = buildDbRowFromSurgery(surgeryData);
+    const postgresqlData = await deviceReferenceGuard.resolvePostgresReference(buildDbRowFromSurgery(surgeryData));
 
     // Check whether surgery_id already exists.
     const existingSurgery = await Surgery.findOne({
@@ -2342,7 +2353,8 @@ const exportSingleSurgeryData = async (req, res) => {
         if (dbData.end_time) {
           dbData.end_time = formatRawDateTimeForDb(dbData.end_time);
         }
-        const savedSurgery = await Surgery.create(dbData);
+        const savedSurgery = await deviceReferenceGuard.withPostgresReference(dbData, (data, transaction) =>
+          Surgery.create(data, { transaction }));
         console.log('Surgery data saved to PostgreSQL:', savedSurgery.surgery_id);
 
         // Normalize time fields for response display.
@@ -2455,7 +2467,8 @@ const confirmOverrideSurgeryData = async (req, res) => {
     }
 
     // Execute override update.
-    const updatedSurgery = await existingSurgery.update(dbData);
+    const updatedSurgery = await deviceReferenceGuard.withPostgresReference(dbData,
+      (data, transaction) => existingSurgery.update(data, { transaction }), { existing: existingSurgery });
     console.log('Surgery data overridden:', updatedSurgery.surgery_id);
 
     // Normalize time fields for response display.

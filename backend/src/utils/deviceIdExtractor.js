@@ -1,10 +1,14 @@
 /**
  * 设备编号提取器
- * 统一规则：字母或数字 + 单个连字符 + 字母或数字（如 4371-01、ABC-12、block4-4、5G-07）
+ * 统一规则：两段字母或数字用连字符连接，可附加已配置的后缀。
  */
 
-const DEVICE_ID_REGEX = /^[0-9A-Za-z]+-[0-9A-Za-z]+$/;
-const DEVICE_ID_EXTRACT_REGEX = /(?<![0-9A-Za-z-])[0-9A-Za-z]+-[0-9A-Za-z]+(?![0-9A-Za-z-])/;
+const { DEVICE_NUMBER_SUFFIX_CODES } = require('../config/deviceNumberSuffixes');
+
+const suffixPattern = DEVICE_NUMBER_SUFFIX_CODES.map(code => code ? `-${code}` : '').join('|');
+const deviceIdPattern = `[0-9A-Za-z]+-[0-9A-Za-z]+(?:${suffixPattern})`;
+const DEVICE_ID_REGEX = new RegExp(`^${deviceIdPattern}$`, 'i');
+const DEVICE_ID_EXTRACT_REGEX = new RegExp(`(?<![0-9A-Za-z-])${deviceIdPattern}(?![0-9A-Za-z-])`, 'i');
 
 function splitPathParts(folderPath) {
   return String(folderPath).split(/[/\\]/).filter(Boolean);

@@ -1,5 +1,6 @@
 const fs = require('fs/promises');
 const path = require('path');
+const { maskDeviceKeys, redactKeyMetadata } = require('../../utils/deviceKeyFormat');
 const { sanitizeMultimodalPayload } = require('./multimodalPayloadSanitizer');
 
 function isEnabled() {
@@ -15,7 +16,7 @@ function resolveOutputPath() {
 
 function safeJson(v) {
   try {
-    return JSON.stringify(sanitizeMultimodalPayload(v), null, 2);
+    return JSON.stringify(redactKeyMetadata(sanitizeMultimodalPayload(v)), null, 2);
   } catch (_) {
     return '"[unserializable]"';
   }
@@ -30,7 +31,7 @@ function formatNullish(v) {
 async function appendLines(lines) {
   const outPath = resolveOutputPath();
   await fs.mkdir(path.dirname(outPath), { recursive: true });
-  await fs.appendFile(outPath, lines.join('\n'), 'utf8');
+  await fs.appendFile(outPath, maskDeviceKeys(lines.join('\n')), 'utf8');
 }
 
 async function appendLlmApiDebugMarkdown({

@@ -25,6 +25,7 @@ backend/uploads/
 backend/logs/
 backend/tmp/
 /exports
+/infrastructure/database/productionData/
 /docx
 /example
 

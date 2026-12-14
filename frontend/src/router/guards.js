@@ -1,4 +1,5 @@
 export const registerGlobalGuards = (router, store) => {
+  let initialAuthRestore = null
   const isAllowedByRequired = (required, hasPermission) => {
     if (!required) return true
     if (Array.isArray(required)) return required.some((p) => hasPermission?.(p))
@@ -13,7 +14,9 @@ export const registerGlobalGuards = (router, store) => {
     return canUseSmartSearch ? '/smart-search' : '/dashboard/account'
   }
 
-  router.beforeEach((to, from, next) => {
+  router.beforeEach(async (to, from, next) => {
+    if (!initialAuthRestore) initialAuthRestore = store.dispatch('auth/restoreSession')
+    await initialAuthRestore.catch(() => false)
     const isAuthenticated = store.getters['auth/isAuthenticated']
     const mustChangePassword = store.getters['auth/mustChangePassword']
     const userRole = store.getters['auth/userRole']

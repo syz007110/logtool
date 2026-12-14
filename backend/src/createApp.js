@@ -11,6 +11,7 @@ const { cacheManager } = require('./config/cache');
 const websocketService = require('./services/websocketService');
 const agentAssetStorage = require('./config/agentAssetStorage');
 const { apiMonitoring, systemMonitoring, errorMonitoring } = require('./middlewares/monitoring');
+const { maskDeviceKeys, redactKeyMetadata } = require('./utils/deviceKeyFormat');
 
 let i18nInitialized = false;
 
@@ -39,7 +40,7 @@ function configureCommonMiddleware(app) {
       'http://10.129.44.141:3000'
     ],
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-CSRF-Token']
   }));
   app.use(express.json({ limit: '50mb' }));
@@ -156,16 +157,16 @@ function mountProductionInfrastructure(app) {
       const stats = await cacheManager.getStats();
       res.json({ status: 'ok', cache: stats || { connected: cacheManager.isConnected } });
     } catch (error) {
-      res.status(500).json({ status: 'error', message: error.message });
+      res.status(500).json({ status: 'error', message: maskDeviceKeys(error.message) });
     }
   });
 
   app.get('/api/websocket/status', (req, res) => {
     try {
       const stats = websocketService.getStats();
-      res.json({ status: 'ok', websocket: { ...stats, serverAddress: req.get('host'), clientOrigin: req.get('origin') } });
+      res.json({ status: 'ok', websocket: redactKeyMetadata({ ...stats, serverAddress: req.get('host'), clientOrigin: req.get('origin') }) });
     } catch (error) {
-      res.status(500).json({ status: 'error', message: error.message });
+      res.status(500).json({ status: 'error', message: maskDeviceKeys(error.message) });
     }
   });
 
@@ -184,19 +185,28 @@ function createApp({ testMode = process.env.NODE_ENV === 'test' } = {}) {
   configureCommonMiddleware(app);
 
   if (testMode) {
+    initializeI18n();
+    app.use(i18nextMiddleware.handle(i18next));
     app.use('/api/auth', require('./routes/auth'));
+    app.use('/api/users', require('./routes/users'));
+    app.use('/api', require('./routes/deviceKeys'));
+    app.use('/api/devices', require('./routes/devices'));
+    app.use('/api/device-series', require('./routes/deviceSeries'));
+    app.use('/api/geo', require('./routes/geoDictionaries'));
+    app.use('/api/hospitals', require('./routes/hospitals'));
     mountAuditRoutes(app);
     app.use('/api/roles', require('./routes/roles'));
     app.use('/api/permissions', require('./routes/permissions'));
     app.use('/api', require('./routes/userRoles'));
   } else {
     mountProductionInfrastructure(app);
+    app.use('/api', require('./routes/deviceKeys'));
     mountProductionRoutes(app);
   }
 
   app.use(errorMonitoring);
   app.use((err, req, res, next) => {
-    console.error(err.stack);
+    console.error(maskDeviceKeys(err.stack));
     res.status(500).json({ message: 'Internal Server Error' });
   });
   return app;

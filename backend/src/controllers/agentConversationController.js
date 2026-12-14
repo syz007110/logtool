@@ -6,6 +6,13 @@ const {
 } = require('../agentization/session/agentConversationQueryService');
 const { persistPreOrchestratorToolEvent } = require('../agentization/session/preOrchestratorToolEventService');
 const { generateUlid } = require('../utils/idGenerators');
+const { maskDeviceKeys } = require('../utils/deviceKeyFormat');
+
+function conversationError(res, err, fallback) {
+  const reason = maskDeviceKeys(err.message || fallback);
+  console.error(`[agent-conversations] ${fallback}:`, reason);
+  return res.status(500).json({ ok: false, message: reason });
+}
 
 async function listAgentConversations(req, res) {
   try {
@@ -15,8 +22,7 @@ async function listAgentConversations(req, res) {
     });
     return res.json({ ok: true, conversations: list });
   } catch (err) {
-    console.error('[agent-conversations] list failed', err);
-    return res.status(500).json({ ok: false, message: err.message || 'list failed' });
+    return conversationError(res, err, 'list failed');
   }
 }
 
@@ -41,8 +47,7 @@ async function listAgentConversationMessages(req, res) {
     if (err.code === 'INVALID_ARGUMENT') {
       return res.status(400).json({ ok: false, message: err.message || 'invalid argument' });
     }
-    console.error('[agent-conversations] messages failed', err);
-    return res.status(500).json({ ok: false, message: err.message || 'messages failed' });
+    return conversationError(res, err, 'messages failed');
   }
 }
 
@@ -60,8 +65,7 @@ async function deleteAgentConversation(req, res) {
     if (err.code === 'INVALID_ARGUMENT') {
       return res.status(400).json({ ok: false, message: err.message || 'invalid argument' });
     }
-    console.error('[agent-conversations] delete failed', err);
-    return res.status(500).json({ ok: false, message: err.message || 'delete failed' });
+    return conversationError(res, err, 'delete failed');
   }
 }
 
@@ -140,8 +144,7 @@ async function markAgentLogUploadCompleted(req, res) {
     if (err.code === 'INVALID_ARGUMENT') {
       return res.status(400).json({ ok: false, message: err.message || 'invalid argument' });
     }
-    console.error('[agent-conversations] mark log upload completed failed', err);
-    return res.status(500).json({ ok: false, message: err.message || 'mark log upload completed failed' });
+    return conversationError(res, err, 'mark log upload completed failed');
   }
 }
 

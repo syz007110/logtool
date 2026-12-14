@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const OperationLog = require('../models/operation_log');
+const { redactKeyMetadata } = require('./deviceKeyFormat');
 
 const LOG_DIR = path.resolve(__dirname, '../../logs');
 if (!fs.existsSync(LOG_DIR)) {
@@ -26,33 +27,14 @@ async function logOperation({
   details = null,
   time = new Date()
 }) {
-  // 写入数据库
-  await OperationLog.create({
-    operation,
-    description,
-    user_id,
-    username,
-    status,
-    ip,
-    user_agent,
-    details,
-    time
-  });
+  // Free-form descriptions, filenames and agent errors can also contain a device key.
+  const record = redactKeyMetadata({ operation, description, user_id, username, status, ip, user_agent, details, time });
+  await OperationLog.create(record);
 
   // 写入本地文件
   const logFile = getLogFilePath(time);
-  const logLine = JSON.stringify({
-    time: new Date(time).toISOString(),
-    operation,
-    description,
-    user_id,
-    username,
-    status,
-    ip,
-    user_agent,
-    details
-  }) + '\n';
+  const logLine = JSON.stringify(record) + '\n';
   fs.appendFileSync(logFile, logLine, 'utf-8');
 }
 
-module.exports = { logOperation, getLogFilePath }; 
+module.exports = { logOperation, getLogFilePath };

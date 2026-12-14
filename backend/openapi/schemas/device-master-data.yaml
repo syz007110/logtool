@@ -1,0 +1,75 @@
+PositiveId:
+  type: integer
+  minimum: 1
+
+OptionalHospitalId:
+  type: [integer, 'null']
+  minimum: 1
+
+Device:
+  type: object
+  required: [id, deviceNumber, seriesId, deviceModelId, hospitalId, createdAt, updatedAt]
+  properties:
+    id: { type: integer, minimum: 1 }
+    deviceNumber: { type: string, maxLength: 100 }
+    seriesId: { type: [integer, 'null'], minimum: 1 }
+    deviceModelId: { type: [integer, 'null'], minimum: 1 }
+    hospitalId: { type: [integer, 'null'], minimum: 1 }
+    createdAt: { type: string, format: date-time }
+    updatedAt: { type: string, format: date-time }
+
+DeviceListItem:
+  allOf:
+    - { $ref: '#/Device' }
+    - type: object
+      properties:
+        deviceModel: { type: [string, 'null'] }
+        hospitalCode: { type: [string, 'null'] }
+        hospitalName: { type: string }
+        countryCode: { type: [string, 'null'] }
+        regionCode: { type: [string, 'null'] }
+        regionName: { type: [string, 'null'] }
+        seriesCode: { type: [string, 'null'] }
+        seriesNameZh: { type: [string, 'null'] }
+        seriesNameEn: { type: [string, 'null'] }
+
+DevicePage:
+  type: object
+  required: [items, total, page, limit]
+  properties:
+    items: { type: array, items: { $ref: '#/DeviceListItem' } }
+    total: { type: integer, minimum: 0 }
+    page: { type: integer, minimum: 1 }
+    limit: { type: integer, minimum: 1, maximum: 100 }
+
+CreateDeviceRequest:
+  type: object
+  required: [seriesId, deviceModelId, number]
+  additionalProperties: false
+  properties:
+    seriesId: { $ref: '#/PositiveId' }
+    deviceModelId: { $ref: '#/PositiveId' }
+    number: { oneOf: [{ type: integer, minimum: 1 }, { type: string, pattern: '^\\s*[0-9]{1,9}\\s*$' }] }
+    suffixCode: { type: [string, 'null'], enum: ['', MMS, null] }
+    hospitalId: { $ref: '#/OptionalHospitalId' }
+
+CreateDeviceResponse:
+  type: object
+  required: [device]
+  properties:
+    device: { $ref: '#/Device' }
+    message: { type: string }
+
+UpdateDeviceResponse:
+  type: object
+  required: [device]
+  properties:
+    device: { $ref: '#/Device' }
+    message: { type: string }
+
+CreateDeviceError:
+  type: object
+  required: [code, message]
+  properties:
+    code: { type: string }
+    message: { type: string }

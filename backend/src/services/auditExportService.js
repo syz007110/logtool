@@ -7,6 +7,13 @@ const {
 } = require('./auditQueryService');
 const { auditService } = require('./auditService');
 
+class AuditExportAuditError extends Error {
+  constructor(cause) {
+    super('导出审计记录失败', { cause });
+    this.name = 'AuditExportAuditError';
+  }
+}
+
 const EMPTY_FILTERS = Object.freeze({
   from: null,
   to: null,
@@ -25,7 +32,7 @@ function exportEvent({ outcome, reasonCode = null, filters, exportedRowCount }) 
   };
 }
 
-function createAuditExportService({ queryService = createAuditQueryService(), audit = auditService } = {}) {
+function createAuditExportService({ queryService = createAuditQueryService(), audit = auditService, logger = console } = {}) {
   async function recordFailure(auditContext, filters, reasonCode) {
     try {
       await audit.record(auditContext, exportEvent({
@@ -35,7 +42,11 @@ function createAuditExportService({ queryService = createAuditQueryService(), au
         exportedRowCount: null
       }));
     } catch (error) {
-      console.error('[audit] failed to record export failure event', error);
+      logger.error?.('[audit] failed to record export failure event', {
+        requestId: auditContext?.request?.requestId || null,
+        reasonCode
+      });
+      throw new AuditExportAuditError(error);
     }
   }
 
@@ -64,4 +75,4 @@ function createAuditExportService({ queryService = createAuditQueryService(), au
   return { exportCsv };
 }
 
-module.exports = { createAuditExportService };
+module.exports = { AuditExportAuditError, createAuditExportService };

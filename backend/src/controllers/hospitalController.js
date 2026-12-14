@@ -1,155 +1,92 @@
-const { Op } = require('sequelize');
-const HospitalMaster = require('../models/hospital_master');
-const GeoCountry = require('../models/geo_country');
-const GeoRegion = require('../models/geo_region');
-const Device = require('../models/device');
-const { normalizePagination, MAX_PAGE_SIZE } = require('../constants/pagination');
+const { hospitalMasterService, HospitalMasterServiceError } = require('../services/hospitalMasterService');
+
+function auditContextFromRequest(req) {
+  return { actor: { type: 'USER', userId: req.user?.id, username: req.user?.username }, request: { requestId: req.id, ip: req.ip, userAgent: req.headers['user-agent'] } };
+}
+
+function publicHospital(record) {
+  const data = record.toJSON ? record.toJSON() : record;
+  const country = data.Country;
+  const region = data.Region;
+  return { id: data.id, code: data.hospital_code, name: data.hospital_name_std, countryCode: data.country_code, regionCode: data.region_code, regionId: data.region_id, active: !!data.status, createdAt: data.created_at, updatedAt: data.updated_at, country: country ? { code: country.country_code, name: country.country_name } : undefined, region: region ? { code: region.region_code, name: region.region_name } : undefined };
+}
+
+const resolveOrCreateHospital = async (req, res) => {
+  try {
+    const result = await hospitalMasterService.resolveOrCreate({ countryCode: req.body?.countryCode, regionId: req.body?.regionId, regionCode: req.body?.regionCode, name: req.body?.name }, auditContextFromRequest(req));
+    return res.status(result.created ? 201 : 200).json({ hospital: publicHospital(result.hospital), created: result.created });
+  } catch (error) {
+    if (error instanceof HospitalMasterServiceError) return res.status(error.code.endsWith('_NOT_FOUND') ? 404 : error.code === 'HOSPITAL_CODE_EXHAUSTED' ? 409 : 400).json({ code: error.code, message: error.message });
+    return res.status(500).json({ message: req.t('device.hospitalCreateFailed') });
+  }
+};
 
 const listHospitals = async (req, res) => {
   try {
-    const { search = '', country_code, region_code, status } = req.query;
-    const { page, limit } = normalizePagination(req.query.page, req.query.limit, MAX_PAGE_SIZE.STANDARD);
-    const where = {};
-
-    if (country_code) where.country_code = String(country_code).trim();
-    if (region_code) where.region_code = String(region_code).trim();
-    if (status !== undefined && status !== null && status !== '') {
-      where.status = String(status) === '1' || String(status).toLowerCase() === 'true';
-    }
-    if (search) {
-      const like = { [Op.like]: `%${search}%` };
-      where[Op.or] = [
-        { hospital_code: like },
-        { hospital_name_std: like }
-      ];
-    }
-
-    const { count: total, rows } = await HospitalMaster.findAndCountAll({
-      where,
-      include: [
-        { model: GeoCountry, as: 'Country', attributes: ['country_code', 'country_name'], required: false },
-        { model: GeoRegion, as: 'Region', attributes: ['region_code', 'region_name'], required: false }
-      ],
-      offset: (page - 1) * limit,
-      limit,
-      order: [['updated_at', 'DESC']]
-    });
-
-    res.json({ hospitals: rows, total, page, limit });
+    const result = await hospitalMasterService.list({ search: req.query.search, countryCode: req.query.countryCode, regionCode: req.query.regionCode, status: req.query.status, page: req.query.page, limit: req.query.limit });
+    return res.json({ items: result.rows.map(publicHospital), total: result.count, page: result.page, limit: result.limit });
   } catch (error) {
-    res.status(500).json({ message: '获取医院列表失败', error: error.message });
+    if (error instanceof HospitalMasterServiceError) return res.status(400).json({ code: error.code, message: error.message });
+    return res.status(500).json({ message: req.t('device.hospitalListFailed') });
   }
 };
 
-const createHospital = async (req, res) => {
+const suggestHospitals = async (req, res) => {
+  const { query, countryCode, regionId, activeOnly } = req.query;
+  if (typeof query !== 'string'
+    || (countryCode !== undefined && (typeof countryCode !== 'string' || !/^[A-Z0-9]{2,16}$/i.test(countryCode)))
+    || (regionId !== undefined && (
+      typeof regionId !== 'string' || !/^[1-9]\d*$/.test(regionId) || !Number.isSafeInteger(Number(regionId))
+    ))
+    || (activeOnly !== undefined && !['true', 'false'].includes(activeOnly))) {
+    return res.status(400).json({ code: 'INVALID_INPUT', message: req.t('shared.operationFailed') });
+  }
   try {
-    const hospital_code = String(req.body?.hospital_code || '').trim();
-    const hospital_name_std = String(req.body?.hospital_name_std || '').trim();
-    const country_code = String(req.body?.country_code || '').trim();
-    const region_code = req.body?.region_code ? String(req.body.region_code).trim() : null;
-    const status = req.body?.status !== undefined ? !!req.body.status : true;
-    const source_system = req.body?.source_system ? String(req.body.source_system).trim() : null;
-    const source_key = req.body?.source_key ? String(req.body.source_key).trim() : null;
-
-    if (!hospital_code || !hospital_name_std || !country_code) {
-      return res.status(400).json({ message: 'hospital_code、hospital_name_std、country_code 不能为空' });
-    }
-
-    const country = await GeoCountry.findByPk(country_code);
-    if (!country) return res.status(400).json({ message: '国家编码不存在' });
-
-    if (region_code) {
-      const region = await GeoRegion.findOne({ where: { country_code, region_code } });
-      if (!region) return res.status(400).json({ message: '区域编码不存在或与国家不匹配' });
-    }
-
-    const codeExisted = await HospitalMaster.findOne({ where: { hospital_code } });
-    if (codeExisted) return res.status(409).json({ message: '医院编码已存在' });
-
-    const created = await HospitalMaster.create({
-      hospital_code,
-      hospital_name_std,
-      country_code,
-      region_code,
-      status,
-      source_system,
-      source_key,
-      created_at: new Date(),
-      updated_at: new Date()
+    const rows = await hospitalMasterService.suggest({
+      query, countryCode: countryCode?.toUpperCase(), regionId: Number(regionId) || undefined, activeOnly: activeOnly !== 'false'
     });
-
-    res.json({ hospital: created, message: req.t('shared.created') });
+    const items = rows.map(row => ({
+      id: row.id, code: row.hospital_code, name: row.hospital_name_std,
+      countryCode: row.country_code, regionCode: row.region_code, regionId: row.region_id, active: !!row.status
+    }));
+    return res.json({ items });
   } catch (error) {
-    res.status(500).json({ message: '创建医院失败', error: error.message });
+    if (error instanceof HospitalMasterServiceError) return res.status(400).json({ code: error.code, message: error.message });
+    return res.status(500).json({ code: 'INTERNAL_ERROR', message: req.t('device.hospitalListFailed') });
   }
 };
 
-const updateHospital = async (req, res) => {
+const updateHospitalName = async (req, res) => {
   try {
-    const { id } = req.params;
-    const record = await HospitalMaster.findByPk(id);
-    if (!record) return res.status(404).json({ message: req.t('shared.notFound') });
-
-    const updates = {};
-    if (req.body?.hospital_code !== undefined) updates.hospital_code = String(req.body.hospital_code || '').trim();
-    if (req.body?.hospital_name_std !== undefined) updates.hospital_name_std = String(req.body.hospital_name_std || '').trim();
-    if (req.body?.country_code !== undefined) updates.country_code = String(req.body.country_code || '').trim();
-    if (req.body?.region_code !== undefined) updates.region_code = req.body.region_code ? String(req.body.region_code).trim() : null;
-    if (req.body?.status !== undefined) updates.status = !!req.body.status;
-    if (req.body?.source_system !== undefined) updates.source_system = req.body.source_system ? String(req.body.source_system).trim() : null;
-    if (req.body?.source_key !== undefined) updates.source_key = req.body.source_key ? String(req.body.source_key).trim() : null;
-
-    const nextCode = updates.hospital_code ?? record.hospital_code;
-    const nextName = updates.hospital_name_std ?? record.hospital_name_std;
-    const nextCountry = updates.country_code ?? record.country_code;
-    const nextRegion = updates.region_code !== undefined ? updates.region_code : record.region_code;
-
-    if (!nextCode || !nextName || !nextCountry) {
-      return res.status(400).json({ message: 'hospital_code、hospital_name_std、country_code 不能为空' });
-    }
-
-    const country = await GeoCountry.findByPk(nextCountry);
-    if (!country) return res.status(400).json({ message: '国家编码不存在' });
-
-    if (nextRegion) {
-      const region = await GeoRegion.findOne({ where: { country_code: nextCountry, region_code: nextRegion } });
-      if (!region) return res.status(400).json({ message: '区域编码不存在或与国家不匹配' });
-    }
-
-    if (nextCode !== record.hospital_code) {
-      const codeExisted = await HospitalMaster.findOne({ where: { hospital_code: nextCode } });
-      if (codeExisted) return res.status(409).json({ message: '医院编码已存在' });
-    }
-
-    Object.assign(record, updates, { updated_at: new Date() });
-    await record.save();
-    res.json({ hospital: record, message: req.t('shared.updated') });
+    if (req.body?.code !== undefined || req.body?.countryCode !== undefined || req.body?.regionCode !== undefined) return res.status(409).json({ code: 'HOSPITAL_IMMUTABLE_FIELD', message: '医院编号、国家和区域创建后不可修改' });
+    if (typeof req.body?.name !== 'string') return res.status(400).json({ code: 'INVALID_INPUT', message: '必须提供 name' });
+    const updated = await hospitalMasterService.rename(req.params.id, req.body.name, auditContextFromRequest(req));
+    return res.json({ hospital: publicHospital(updated), message: req.t('shared.updated') });
   } catch (error) {
-    res.status(500).json({ message: '更新医院失败', error: error.message });
+    if (error instanceof HospitalMasterServiceError) return res.status(error.code === 'HOSPITAL_NOT_FOUND' ? 404 : error.code === 'HOSPITAL_NAME_DUPLICATE' ? 409 : 400).json({ code: error.code, message: error.message });
+    return res.status(500).json({ message: req.t('device.hospitalUpdateFailed') });
+  }
+};
+
+const updateHospitalStatus = async (req, res) => {
+  try {
+    if (typeof req.body?.active !== 'boolean') return res.status(400).json({ code: 'INVALID_INPUT', message: '必须提供 active' });
+    const updated = await hospitalMasterService.setActive(req.params.id, req.body.active, auditContextFromRequest(req));
+    return res.json({ hospital: publicHospital(updated), message: req.t('shared.updated') });
+  } catch (error) {
+    if (error instanceof HospitalMasterServiceError) return res.status(error.code === 'HOSPITAL_NOT_FOUND' ? 404 : 400).json({ code: error.code, message: error.message });
+    return res.status(500).json({ message: req.t('device.hospitalUpdateFailed') });
   }
 };
 
 const deleteHospital = async (req, res) => {
   try {
-    const { id } = req.params;
-    const record = await HospitalMaster.findByPk(id);
-    if (!record) return res.status(404).json({ message: req.t('shared.notFound') });
-
-    const inUseCount = await Device.count({ where: { hospital_id: id } });
-    if (inUseCount > 0) {
-      return res.status(409).json({ message: '该医院已绑定设备，无法删除' });
-    }
-
-    await record.destroy();
-    res.json({ message: req.t('shared.deleted') });
+    await hospitalMasterService.remove(req.params.id, auditContextFromRequest(req));
+    return res.status(204).send();
   } catch (error) {
-    res.status(500).json({ message: '删除医院失败', error: error.message });
+    if (error instanceof HospitalMasterServiceError) return res.status(error.code === 'HOSPITAL_NOT_FOUND' ? 404 : error.code === 'HOSPITAL_IN_USE' ? 409 : 400).json({ code: error.code, message: error.message });
+    return res.status(500).json({ message: req.t('device.hospitalDeleteFailed') });
   }
 };
 
-module.exports = {
-  listHospitals,
-  createHospital,
-  updateHospital,
-  deleteHospital
-};
+module.exports = { listHospitals, suggestHospitals, resolveOrCreateHospital, updateHospitalName, updateHospitalStatus, deleteHospital };

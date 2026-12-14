@@ -5,7 +5,9 @@ const DeviceSeriesDict = require('../../../models/device_series_dict');
 const HospitalMaster = require('../../../models/hospital_master');
 const GeoRegion = require('../../../models/geo_region');
 const GeoCountry = require('../../../models/geo_country');
-const { getDeviceKeys, findDeviceIdByKeyValue } = require('../../../services/deviceKeyService');
+const { lookupDeviceByKey } = require('../../../services/deviceKeyService');
+const { normalizeMacAddress } = require('../../../utils/deviceKeyFormat');
+const { taskAuditContext } = require('../../../audit/taskAuditContext');
 
 const MODEL_SERIES_CODE_MAP = new Map([
   ['4336', 'SR'],
@@ -137,8 +139,8 @@ function normalizeSeriesCodeInput(rawInput) {
 }
 
 function normalizeDecryptKeyInput(rawInput) {
-  const cleaned = String(rawInput || '').trim().replace(/:/g, '-').toLowerCase();
-  if (!/^([0-9a-f]{2}-){5}[0-9a-f]{2}$/.test(cleaned)) {
+  const cleaned = normalizeMacAddress(rawInput);
+  if (!cleaned) {
     throw createError('INVALID_DECRYPT_KEY', 'decryptKey format is invalid');
   }
   return cleaned;
@@ -172,17 +174,22 @@ async function findModelsByCode(modelCode) {
   });
 }
 
-async function findDeviceBindingById(deviceIdCandidates = []) {
+async function findDeviceBindingById(deviceIdCandidates = [], seriesId = null) {
   const uniqueCandidates = Array.from(new Set(
     deviceIdCandidates
       .map((item) => normalizeTextToken(item))
       .filter(Boolean)
   ));
   if (uniqueCandidates.length < 1) return null;
-  return Device.findOne({
-    where: { device_id: { [Op.in]: uniqueCandidates } },
+  const rows = await Device.findAll({
+    where: {
+      device_id: { [Op.in]: uniqueCandidates },
+      ...(Number.isInteger(Number(seriesId)) && Number(seriesId) > 0 ? { series_id: Number(seriesId) } : {})
+    },
     attributes: ['id', 'device_id', 'series_id', 'device_model_id', 'hospital_id', 'hospital_code']
   });
+  if (rows.length !== 1) return null;
+  return rows[0];
 }
 
 async function findHospitalContext(hospitalId) {
@@ -276,29 +283,6 @@ function toCountryCard(countryRow, hospitalRow, regionRow) {
   };
 }
 
-function toDecryptKeyCard(keyRow) {
-  if (!keyRow) return null;
-  const value = String(keyRow.key_value || '').trim();
-  if (!value) return null;
-  return {
-    value,
-    source: 'device_key',
-    validFrom: keyRow.valid_from_date ? new Date(keyRow.valid_from_date).toISOString() : null,
-    validTo: keyRow.valid_to_date ? new Date(keyRow.valid_to_date).toISOString() : null
-  };
-}
-
-function pickPreferredDeviceKey(keyRows = []) {
-  const list = Array.isArray(keyRows) ? keyRows.filter(Boolean) : [];
-  if (list.length < 1) return null;
-  return [...list].sort((left, right) => {
-    const leftFrom = left?.valid_from_date ? new Date(left.valid_from_date).getTime() : 0;
-    const rightFrom = right?.valid_from_date ? new Date(right.valid_from_date).getTime() : 0;
-    if (rightFrom !== leftFrom) return rightFrom - leftFrom;
-    return Number(right?.priority || 0) - Number(left?.priority || 0);
-  })[0] || null;
-}
-
 function pushSqlEvidence(evidence, table, column, value) {
   if (value === undefined || value === null || String(value).trim() === '') return;
   evidence.push({
@@ -322,12 +306,11 @@ function buildText(data, language) {
   const countryName = String((en ? resolved.country?.nameEn : resolved.country?.nameZh) || '').trim() || unknown;
   const regionName = String((en ? resolved.region?.nameEn : resolved.region?.nameZh) || '').trim() || unknown;
   const hospitalName = String(resolved.hospital?.name || '').trim() || unknown;
-  const decryptKeyValue = String(resolved.decryptKey?.value || '').trim() || unknown;
 
   if (en) {
-    return `Resolved device card: deviceId=${normalizedDeviceId}, deviceModel=${modelName}, series=${seriesName}, country=${countryName}, region=${regionName}, hospital=${hospitalName}, decryptKey=${decryptKeyValue}`;
+    return `Resolved device card: deviceId=${normalizedDeviceId}, deviceModel=${modelName}, series=${seriesName}, country=${countryName}, region=${regionName}, hospital=${hospitalName}`;
   }
-  return `已解析设备名片：设备编号=${normalizedDeviceId}，设备型号=${modelName}，设备系列=${seriesName}，国家=${countryName}，地区=${regionName}，医院=${hospitalName}，密钥=${decryptKeyValue}`;
+  return `已解析设备名片：设备编号=${normalizedDeviceId}，设备型号=${modelName}，设备系列=${seriesName}，国家=${countryName}，地区=${regionName}，医院=${hospitalName}`;
 }
 
 function buildDeviceContextData({
@@ -395,14 +378,17 @@ async function resolveSeriesFromModelCode(modelCode) {
   };
 }
 
-async function handleDeviceIdQuery(rawDeviceId, args = {}) {
+async function handleDeviceIdQuery(rawDeviceId, args = {}, knownBinding = null) {
   const normalized = normalizeDeviceIdentifier(rawDeviceId);
   const evidence = [];
-  const binding = await findDeviceBindingById([
+  const requestedSeries = normalized.extractedSeriesCode
+    ? await findSeriesByCode(normalized.extractedSeriesCode)
+    : (args.seriesCode ? await findSeriesByCode(args.seriesCode) : null);
+  const binding = knownBinding || await findDeviceBindingById([
     normalized.normalizedDeviceId,
     normalized.normalizedInput,
     normalized.rawInput
-  ]);
+  ], requestedSeries?.id || null);
 
   if (binding) {
     pushSqlEvidence(evidence, 'devices', 'id', Number(binding.id));
@@ -411,11 +397,9 @@ async function handleDeviceIdQuery(rawDeviceId, args = {}) {
     const seriesRow = await findSeriesById(binding.series_id || modelRow?.series_id);
     if (seriesRow) pushSqlEvidence(evidence, 'device_series_dict', 'id', Number(seriesRow.id));
     const { hospital, region, country } = await findHospitalContext(binding.hospital_id);
-    const preferredKey = pickPreferredDeviceKey(await getDeviceKeys(String(binding.device_id || normalized.normalizedDeviceId || '').trim()));
     if (hospital) pushSqlEvidence(evidence, 'hospital_master', 'id', Number(hospital.id));
     if (region) pushSqlEvidence(evidence, 'geo_region', 'region_code', String(region.region_code));
     if (country) pushSqlEvidence(evidence, 'geo_country', 'country_code', String(country.country_code));
-    if (preferredKey) pushSqlEvidence(evidence, 'device_keys', 'id', Number(preferredKey.id));
 
     const data = buildDeviceContextData({
       queryType: 'device_id',
@@ -434,7 +418,7 @@ async function handleDeviceIdQuery(rawDeviceId, args = {}) {
         country: toCountryCard(country, hospital, region),
         region: toRegionCard(region, hospital),
         hospital: toHospitalCard(hospital),
-        decryptKey: toDecryptKeyCard(preferredKey)
+        decryptKey: null
       },
       source: 'device_binding',
       inferred: false
@@ -577,76 +561,17 @@ async function handleSeriesQuery(rawSeriesCode) {
   return { data, evidence };
 }
 
-async function handleDecryptKeyQuery(rawDecryptKey) {
-  const normalizedDecryptKey = normalizeDecryptKeyInput(rawDecryptKey);
-  const evidence = [];
-  const deviceId = await findDeviceIdByKeyValue(normalizedDecryptKey);
-
-  if (!deviceId) {
-    const data = buildDeviceContextData({
-      queryType: 'decrypt_key',
-      input: {
-        decryptKey: String(rawDecryptKey || '').trim()
-      },
-      normalized: {
-        normalizedDecryptKey
-      },
-      resolved: {
-        deviceId: null,
-        deviceModel: null,
-        series: null,
-        country: null,
-        region: null,
-        hospital: null,
-        decryptKey: {
-          value: normalizedDecryptKey,
-          source: 'device_key',
-          validFrom: null,
-          validTo: null
-        }
-      },
-      source: 'device_key_lookup',
-      inferred: false
-    });
-    return { data, evidence };
-  }
-
-  const outcome = await handleDeviceIdQuery(deviceId);
-  const preferredKey = pickPreferredDeviceKey(await getDeviceKeys(deviceId));
-  if (preferredKey) pushSqlEvidence(evidence, 'device_keys', 'id', Number(preferredKey.id));
-  const baseData = outcome?.data || null;
-
-  return {
-    data: buildDeviceContextData({
-      queryType: 'decrypt_key',
-      input: {
-        decryptKey: String(rawDecryptKey || '').trim()
-      },
-      normalized: {
-        normalizedDecryptKey
-      },
-      resolved: {
-        ...(baseData?.resolved || {}),
-        decryptKey: toDecryptKeyCard(preferredKey) || {
-          value: normalizedDecryptKey,
-          source: 'device_key',
-          validFrom: null,
-          validTo: null
-        }
-      },
-      source: 'device_key_lookup',
-      inferred: false,
-      ambiguous: Boolean(baseData?.meta?.ambiguous),
-      candidates: Array.isArray(baseData?.meta?.candidates) ? baseData.meta.candidates : []
-    }),
-    evidence: [
-      ...evidence,
-      ...(Array.isArray(outcome?.evidence) ? outcome.evidence : [])
-    ]
-  };
+async function handleDecryptKeyQuery(rawKey, at, auditContext) {
+  const owner = await lookupDeviceByKey(normalizeDecryptKeyInput(rawKey), at, auditContext);
+  if (!owner) return { data: null, evidence: [] };
+  const binding = { id: owner.deviceId, device_id: owner.deviceNumber, device_model_id: owner.deviceModelId,
+    series_id: owner.seriesId, hospital_id: owner.hospitalId };
+  const { data, evidence } = await handleDeviceIdQuery(owner.deviceNumber, {}, binding);
+  return { data: buildDeviceContextData({ queryType: 'decrypt_key', input: {}, normalized: {},
+    resolved: data.resolved, source: 'device_key_lookup', inferred: false }), evidence };
 }
 
-async function execute({ args }) {
+async function execute({ args, request }) {
   const queryType = normalizeQueryType(args);
   if (!queryType) throw createError('MISSING_QUERY_TYPE', 'queryType is required');
   ensureQuerySlot(queryType, args);
@@ -661,7 +586,7 @@ async function execute({ args }) {
   } else if (queryType === 'series') {
     outcome = await handleSeriesQuery(args.seriesCode, args);
   } else if (queryType === 'decrypt_key') {
-    outcome = await handleDecryptKeyQuery(args.decryptKey);
+    outcome = await handleDecryptKeyQuery(args.decryptKey, args.at, taskAuditContext(request?.user?.id, request?.requestId));
   } else {
     throw createError('MISSING_QUERY_TYPE', 'queryType is required');
   }
@@ -675,7 +600,6 @@ async function execute({ args }) {
     || data?.resolved?.series?.code
     || data?.resolved?.hospital?.id
     || data?.resolved?.region?.code
-    || data?.resolved?.decryptKey?.value
   );
 
   if (!hasResolvedValue && strict) {
@@ -689,8 +613,7 @@ async function execute({ args }) {
         normalizedArgs: {
           queryType,
           strict,
-          language,
-          ...(queryType === 'decrypt_key' ? { decryptKey: normalizeDecryptKeyInput(args.decryptKey) } : {})
+          language
         }
       }
     };
@@ -712,8 +635,7 @@ async function execute({ args }) {
           language,
           ...(queryType === 'device_id' ? { deviceId: normalizeTextToken(args.deviceId) } : {}),
           ...(queryType === 'device_model' ? { deviceModel: normalizeTextToken(args.deviceModel) } : {}),
-          ...(queryType === 'series' ? { seriesCode: normalizeSeriesCodeInput(args.seriesCode) } : {}),
-          ...(queryType === 'decrypt_key' ? { decryptKey: normalizeDecryptKeyInput(args.decryptKey) } : {})
+          ...(queryType === 'series' ? { seriesCode: normalizeSeriesCodeInput(args.seriesCode) } : {})
         },
         meta: data?.meta || null,
         normalized: data?.normalized || null
@@ -734,8 +656,7 @@ async function execute({ args }) {
         language,
         ...(queryType === 'device_id' ? { deviceId: data?.normalized?.normalizedDeviceId || normalizeTextToken(args.deviceId) } : {}),
         ...(queryType === 'device_model' ? { deviceModel: data?.normalized?.normalizedDeviceModel || normalizeTextToken(args.deviceModel) } : {}),
-        ...(queryType === 'series' ? { seriesCode: data?.normalized?.normalizedSeriesCode || normalizeSeriesCodeInput(args.seriesCode) } : {}),
-        ...(queryType === 'decrypt_key' ? { decryptKey: data?.normalized?.normalizedDecryptKey || normalizeDecryptKeyInput(args.decryptKey) } : {})
+        ...(queryType === 'series' ? { seriesCode: data?.normalized?.normalizedSeriesCode || normalizeSeriesCodeInput(args.seriesCode) } : {})
       },
       meta: data?.meta || null,
       resolved: data?.resolved || null

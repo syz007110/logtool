@@ -36,7 +36,7 @@ async function create(command, auditContext) {
   validateCode(command.code);
   return sequelize.transaction(async (transaction) => {
     if (await Role.findOne({ where: { code: command.code }, transaction })) throw new RbacError('ROLE_CODE_EXISTS', 409, '角色代码已存在');
-    const role = await Role.create({ code: command.code, name_zh: command.nameZh, name_en: command.nameEn, is_system: false, is_super_admin: false, scope_type: 'platform', scope_id: 0, created_at: now(), updated_at: now() }, { transaction });
+    const role = await Role.create({ code: command.code, name: command.nameEn || command.nameZh || command.code, name_zh: command.nameZh, name_en: command.nameEn, is_system: false, is_super_admin: false, scope_type: 'platform', scope_id: 0, created_at: now(), updated_at: now() }, { transaction });
     await replacePermissions(role, command.permissionCodes || [], transaction);
     await auditService.record(auditContext, { eventCode: 'RBAC.ROLE_CREATED', outcome: 'SUCCESS', target: { type: 'ROLE', id: role.id }, details: { roleCode: role.code } }, { transaction });
     return get(role.id, { transaction });

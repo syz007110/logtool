@@ -1,138 +1,55 @@
 <template>
   <main class="login-page">
-    <section class="login-card">
-      <div class="language"><el-button text @click="toggleLanguage">{{ currentLocaleLabel }}</el-button></div>
-      <h1>{{ isEmergency ? $t('login.emergencyTitle') : $t('login.title') }}</h1>
-
-      <template v-if="!isEmergency">
-        <el-tabs v-model="activeTab" class="auth-tabs">
-          <el-tab-pane :label="$t('login.dingtalkLogin')" name="dingtalk">
-            <p v-if="isDingTalk" class="hint">{{ $t('login.dingtalkIdentityLoading') }}</p>
-            <p v-else class="hint">{{ $t('login.qrLoginPending') }}</p>
-            <el-button type="primary" size="large" :loading="dingLoading" :disabled="!isDingTalk || !dingtalkEnabled" @click="loginFromDingtalk">{{ $t('login.dingtalkLogin') }}</el-button>
-          </el-tab-pane>
-          <el-tab-pane v-if="localLoginEnabled" :label="$t('login.tabPassword')" name="local">
-            <local-login-form :loading="loading" :require-captcha="requireCaptcha" :captcha-svg="captchaSvg" @submit="submitLocal" @refresh-captcha="fetchCaptcha" />
-          </el-tab-pane>
-        </el-tabs>
-        <el-button text class="emergency-link" @click="isEmergency = true">{{ $t('login.emergencyTitle') }}</el-button>
-      </template>
-
-      <template v-else>
-        <local-login-form :loading="loading" :require-captcha="requireCaptcha" :captcha-svg="captchaSvg" @submit="submitEmergency" @refresh-captcha="fetchCaptcha" />
-        <el-button text class="emergency-link" @click="isEmergency = false">{{ $t('login.backToNormalLogin') }}</el-button>
-      </template>
-    </section>
+    <header class="login-page__toolbar"><language-selector /></header>
+    <div class="login-page__center">
+      <login-card>
+        <template v-if="isEmergency">
+          <login-method-tabs admin />
+          <password-login-form :loading="loading" :locked-seconds="lockRemainingSeconds" :feedback-kind="feedbackKind" :require-captcha="requireCaptcha" :captcha-svg="captchaSvg" :captcha-error="captchaError" :error-message="formError" @submit="submitEmergency" @refresh-captcha="fetchCaptcha" @clear-captcha-error="clearCaptchaError" />
+        </template>
+        <auth-status-panel v-else-if="optionsError" :title="$t('login.configurationUnavailableTitle')" :message="$t('auth.configurationUnavailable')" :action-label="$t('shared.retry')" :loading="optionsLoading" @retry="loadLoginOptions">
+          <template #secondary><router-link to="/admin/login">{{ $t('login.emergencyTitle') }}</router-link></template>
+        </auth-status-panel>
+        <p v-else-if="optionsLoading" class="login-page__unavailable" aria-live="polite">{{ $t('shared.loading') }}</p>
+        <template v-else>
+          <login-method-tabs v-if="!isDingTalk" v-model="activeTab" :show-qr="dingtalkEnabled" :show-password="localLoginEnabled" />
+          <password-login-form v-if="activeTab === 'local'" :loading="loading" :locked-seconds="lockRemainingSeconds" :feedback-kind="feedbackKind" :require-captcha="requireCaptcha" :captcha-svg="captchaSvg" :captcha-error="captchaError" :error-message="formError" show-remember @submit="submitLocal" @refresh-captcha="fetchCaptcha" @clear-captcha-error="clearCaptchaError" />
+          <dingtalk-qr-login v-else-if="dingtalkEnabled" :qr-data-url="qrDataUrl" :error="qrError" :in-app-error="dingFailed" :in-app-loading="dingLoading" :in-dingtalk="isDingTalk" @refresh="startQrSession" @in-app-login="loginFromDingtalk" />
+          <auth-status-panel v-else :title="$t('login.configurationUnavailableTitle')" :message="$t('auth.configurationUnavailable')" :action-label="$t('shared.retry')" @retry="loadLoginOptions" />
+        </template>
+      </login-card>
+    </div>
+    <footer class="login-page__footer">
+      <router-link v-if="isEmergency" to="/login">{{ $t('login.backToNormalLogin') }}</router-link>
+      <router-link v-else-if="!optionsError" to="/admin/login">{{ $t('login.emergencyTitle') }}</router-link>
+    </footer>
   </main>
 </template>
 
-<script>
-import { computed, defineComponent, h, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { useI18n } from 'vue-i18n'
-import { ElMessage } from 'element-plus'
-import * as dd from 'dingtalk-jsapi'
-import api from '@/api'
-import { useAuthStore } from '@/stores/auth'
-import { getCurrentLocale, loadLocaleMessages } from '../i18n'
+<script setup>
+import LanguageSelector from '../components/auth/LanguageSelector.vue'
+import LoginCard from '../components/auth/LoginCard.vue'
+import LoginMethodTabs from '../components/auth/LoginMethodTabs.vue'
+import PasswordLoginForm from '../components/auth/PasswordLoginForm.vue'
+import DingtalkQrLogin from '../components/auth/DingtalkQrLogin.vue'
+import AuthStatusPanel from '../components/auth/AuthStatusPanel.vue'
+import { useLogin } from '../composables/useLogin'
 
-const LocalLoginForm = defineComponent({
-  name: 'LocalLoginForm',
-  props: { loading: Boolean, requireCaptcha: Boolean, captchaSvg: String },
-  emits: ['submit', 'refresh-captcha'],
-  setup (props, { emit }) {
-    const { t } = useI18n()
-    const username = ref('')
-    const password = ref('')
-    const rememberMe = ref(false)
-    const captchaCode = ref('')
-    const submit = () => emit('submit', { username: username.value, password: password.value, rememberMe: rememberMe.value, captchaCode: captchaCode.value })
-    return () => h('form', { class: 'local-form', onSubmit: (event) => { event.preventDefault(); submit() } }, [
-      h('input', { value: username.value, placeholder: t('login.username'), autocomplete: 'username', onInput: (event) => { username.value = event.target.value } }),
-      h('input', { value: password.value, placeholder: t('login.password'), type: 'password', autocomplete: 'current-password', onInput: (event) => { password.value = event.target.value } }),
-      props.requireCaptcha ? h('div', { class: 'captcha' }, [h('div', { innerHTML: props.captchaSvg }), h('input', { value: captchaCode.value, placeholder: t('auth.captchaLabel'), onInput: (event) => { captchaCode.value = event.target.value } }), h('button', { type: 'button', onClick: () => emit('refresh-captcha') }, t('login.refreshCaptcha'))]) : null,
-      h('label', [h('input', { type: 'checkbox', checked: rememberMe.value, onChange: (event) => { rememberMe.value = event.target.checked } }), ` ${t('login.rememberMe')}`]),
-      h('button', { class: 'primary', disabled: props.loading, type: 'submit' }, props.loading ? t('login.loggingIn') : t('login.login'))
-    ])
-  }
-})
-
-export default {
-  name: 'Login',
-  components: { LocalLoginForm },
-  setup () {
-    const { t } = useI18n()
-    const authStore = useAuthStore()
-    const router = useRouter()
-    const activeTab = ref('dingtalk')
-    const isEmergency = ref(false)
-    const localLoginEnabled = ref(false)
-    const dingtalkEnabled = ref(false)
-    const loading = ref(false)
-    const dingLoading = ref(false)
-    const requireCaptcha = ref(false)
-    const captchaId = ref('')
-    const captchaSvg = ref('')
-    const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {}
-    const dingtalkCorpId = env.VITE_DINGTALK_CORP_ID || process.env.VUE_APP_DINGTALK_CORP_ID || ''
-    const dingtalkClientId = env.VITE_DINGTALK_APP_KEY || process.env.VUE_APP_DINGTALK_APP_KEY || ''
-    const isDingTalk = navigator.userAgent.toLowerCase().includes('dingtalk')
-    const currentLocaleLabel = computed(() => getCurrentLocale() === 'en-US' ? t('shared.languageNames.en') : t('shared.languageNames.zh'))
-
-    const finish = (response) => {
-      if (response.data.mustChangePassword) router.replace('/dashboard/account')
-      else router.replace('/smart-search')
-    }
-    const fetchCaptcha = async () => {
-      const { data } = await api.auth.getCaptcha()
-      captchaId.value = data.captchaId
-      captchaSvg.value = data.svg
-    }
-    const submit = async (kind, fields) => {
-      loading.value = true
-      try {
-        const payload = { ...fields }
-        if (requireCaptcha.value) payload.captchaId = captchaId.value
-        const response = await authStore[kind](payload)
-        finish(response)
-      } catch (error) {
-        if (error.response?.data?.requireCaptcha) { requireCaptcha.value = true; await fetchCaptcha() }
-      } finally { loading.value = false }
-    }
-    const submitLocal = (fields) => submit('login', fields)
-    const submitEmergency = (fields) => submit('emergencyLogin', fields)
-    const loginFromDingtalk = async () => {
-      if (!dd?.runtime?.permission || !dingtalkCorpId || !dingtalkClientId) return
-      dingLoading.value = true
-      try {
-        const authCode = await new Promise((resolve, reject) => dd.runtime.permission.requestAuthCode({ corpId: dingtalkCorpId, clientId: dingtalkClientId, onSuccess: ({ code }) => resolve(code), onFail: reject }))
-        finish(await authStore.dingtalkLogin({ authCode, rememberMe: true }))
-      } catch (_) { ElMessage.error(t('auth.dingtalkLoginFailed')) } finally { dingLoading.value = false }
-    }
-    const toggleLanguage = () => loadLocaleMessages(getCurrentLocale() === 'en-US' ? 'zh-CN' : 'en-US')
-    onMounted(async () => {
-      try {
-        const { data } = await api.auth.loginOptions()
-        localLoginEnabled.value = data.localLoginEnabled
-        dingtalkEnabled.value = data.dingtalkEnabled
-        if (!data.dingtalkEnabled && data.localLoginEnabled) activeTab.value = 'local'
-      } catch (_) { ElMessage.error(t('auth.configurationUnavailable')) }
-    })
-    return { activeTab, isEmergency, localLoginEnabled, dingtalkEnabled, loading, dingLoading, requireCaptcha, captchaSvg, isDingTalk, currentLocaleLabel, submitLocal, submitEmergency, loginFromDingtalk, fetchCaptcha, toggleLanguage }
-  }
-}
+const {
+  activeTab, isEmergency, isDingTalk, localLoginEnabled, dingtalkEnabled, optionsLoading, optionsError,
+  loading, dingLoading, dingFailed, lockRemainingSeconds, feedbackKind, requireCaptcha, captchaSvg, captchaError, formError, qrDataUrl, qrError,
+  fetchCaptcha, clearCaptchaError, loadLoginOptions, loginFromDingtalk, startQrSession, submitLocal, submitEmergency
+} = useLogin()
 </script>
 
+<style src="../assets/styles/auth-design-tokens.css"></style>
 <style scoped>
-.login-page { min-height: 100vh; display: grid; place-items: center; background: #fff; padding: 24px; }
-.login-card { width: min(100%, 400px); position: relative; }
-.language { position: absolute; right: 0; top: -8px; }
-h1 { margin: 0 0 28px; text-align: center; font-size: 26px; }
-.hint { color: #606266; line-height: 1.6; margin-bottom: 24px; }
-.emergency-link { display: block; margin: 28px auto 0; color: #909399; }
-.local-form { display: grid; gap: 14px; }
-.local-form input:not([type='checkbox']) { box-sizing: border-box; width: 100%; height: 40px; padding: 0 12px; border: 1px solid #dcdfe6; border-radius: 4px; }
-.captcha { display: grid; gap: 8px; }
-.captcha button { width: max-content; border: 0; color: #409eff; background: transparent; cursor: pointer; }
-.primary { height: 40px; border: 0; border-radius: 4px; background: #409eff; color: white; cursor: pointer; }
+.login-page { box-sizing: border-box; display: flex; flex-direction: column; width: 100%; min-height: 100vh; min-height: 100dvh; background: var(--auth-surface-page); color: var(--auth-text-primary); font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.login-page__toolbar { display: flex; flex: none; align-items: center; justify-content: flex-end; padding: var(--auth-spacing-24) var(--auth-spacing-48); }
+.login-page__center { display: flex; flex: 1 0 auto; align-items: center; justify-content: center; min-width: 0; padding: var(--auth-spacing-24); }
+.login-page__footer { display: flex; flex: none; align-items: center; justify-content: center; padding: var(--auth-spacing-24) 0; }
+.login-page__footer a { color: var(--auth-text-secondary); font-size: 12px; line-height: 15px; text-decoration: none; }
+.login-page__footer a:hover { color: var(--auth-text-primary); text-decoration: underline; }
+.login-page__unavailable { margin: 0; color: var(--auth-text-secondary); font-size: 14px; text-align: center; }
+@media (max-width: 480px) { .login-page__toolbar { padding: var(--auth-spacing-16); } .login-page__center { padding: var(--auth-spacing-16); } .login-page__footer { padding: var(--auth-spacing-16) 0; } }
 </style>

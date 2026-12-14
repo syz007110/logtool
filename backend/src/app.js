@@ -4,9 +4,9 @@ const dotenv = require('dotenv');
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const { createApp } = require('./createApp');
-const { sequelize, Sequelize } = require('./models');
+const { sequelize } = require('./models');
 const { defineAssociations } = require('./models/associations');
-const { testConnection: testPostgreSQLConnection } = require('./config/postgresql');
+const { postgresqlSequelize } = require('./config/postgresql');
 const { cacheManager } = require('./config/cache');
 const cacheInitializer = require('./services/cacheInitializer');
 const errorCodeCacheSyncService = require('./services/errorCodeCacheSyncService');
@@ -41,33 +41,17 @@ function startBackgroundServices() {
   cacheManager.connect().catch((error) => console.warn('[startup] cache unavailable:', error.message));
 }
 
-async function ensureDeviceHospitalCodeColumn() {
-  try {
-    const queryInterface = sequelize.getQueryInterface();
-    const tableDef = await queryInterface.describeTable('devices');
-    if (!Object.prototype.hasOwnProperty.call(tableDef, 'hospital_code')) {
-      await queryInterface.addColumn('devices', 'hospital_code', { type: Sequelize.STRING(100), allowNull: true });
-      console.log(`[进程 ${process.pid}] 已补充 devices.hospital_code 字段`);
-    }
-  } catch (error) {
-    console.warn(`[进程 ${process.pid}] 检查/补充 devices.hospital_code 失败:`, error.message);
-  }
-}
-
 async function startServer() {
-  startBackgroundServices();
-  await sequelize.authenticate();
-  await ensureDeviceHospitalCodeColumn();
+  try {
+    await sequelize.query('SELECT hospital_code FROM devices LIMIT 0');
+    await postgresqlSequelize.query('SELECT device_ref_id FROM public.surgery_analysis_task_meta LIMIT 0');
+  } catch (error) {
+    throw new Error(`Required database schema is unavailable. Verify database connectivity and run npm run db:migrate: ${error.message}`, { cause: error });
+  }
   defineAssociations();
+  startBackgroundServices();
 
   try { await connectMongo(); } catch (error) { console.warn('[startup] MongoDB unavailable:', error.message); }
-  try {
-    await testPostgreSQLConnection();
-    const { syncDatabase } = require('./config/postgresql');
-    await syncDatabase(false);
-  } catch (error) {
-    console.warn('[startup] PostgreSQL unavailable:', error.message);
-  }
   try { await cacheInitializer.initialize(); } catch (error) { console.warn('[startup] cache unavailable:', error.message); }
 
   const server = app.listen(PORT, () => {

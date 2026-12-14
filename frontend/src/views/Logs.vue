@@ -521,14 +521,13 @@
       <div class="log-upload-static">
       <el-upload
         ref="uploadRef"
+        v-model:file-list="uploadFileList"
         :action="uploadUrl"
         :headers="uploadHeaders"
         :before-upload="beforeUpload"
         :on-success="onUploadSuccess"
         :on-error="onUploadError"
         :on-exceed="onExceed"
-        :on-change="onFileChange"
-        :on-remove="onFileRemove"
         :on-progress="onUploadProgress"
         :auto-upload="false"
         :show-file-list="false"
@@ -573,13 +572,13 @@
           >
             <el-icon class="file-item-icon"><Document /></el-icon>
             <span class="file-name">{{ file.name || file.originalname }}</span>
-            <span class="file-size">{{ file.sizeText }}</span>
+            <span class="file-size">{{ formatFileSize(file.size) }}</span>
             <el-button 
               class="file-item-remove"
               type="danger"
               plain
               size="small"
-              @click="removeFile(index)"
+              @click="uploadRef.handleRemove(file)"
               :disabled="uploading"
               :aria-label="$t('logs.removeFile')"
               :title="$t('logs.removeFile')"
@@ -596,7 +595,8 @@
         <div class="key-input-row">
           <el-input
             v-model="decryptKey"
-            :placeholder="$t('logs.decryptKeyPlaceholder')"
+            type="password" autocomplete="off"
+            :placeholder="storedKeyAvailable ? $t('logs.storedKeyAvailable') : $t('logs.decryptKeyPlaceholder')"
             style="width: 300px;"
             clearable
             @blur="validateKeyFormat"
@@ -730,8 +730,10 @@
 </template>
 
 <script>
+import { useLogKeyAutofill, DEVICE_KEY_FORMAT as KEY_FORMAT } from '@/composables/useLogKeyAutofill'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useStore } from 'vuex'
+import { useAuthStore } from '@/stores/auth'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Monitor, Key, Document, Warning, InfoFilled, Filter, Upload, Refresh, RefreshLeft, Close } from '@element-plus/icons-vue'
@@ -750,6 +752,7 @@ export default {
   },
   setup() {
     const store = useStore()
+    const auth = useAuthStore()
     const route = useRoute()
     const router = useRouter()
     const { t } = useI18n()
@@ -899,7 +902,6 @@ export default {
     const uploadFileList = ref([]) // 手动跟踪上传文件列表
     const keyError = ref('') // 密钥格式错误提示
     const deviceIdError = ref('') // 设备编号格式错误提示
-    const uploadDeviceId = ref('') // 上传时的设备编号
     const isDeviceUpload = ref(false) // 标记是否为设备操作上传模式
     const currentUploadDeviceId = ref('') // 当前上传的设备编号，用于自动展开
     const uploadDeviceModel = ref(null)
@@ -1094,9 +1096,9 @@ export default {
     })
     const uploadUrl = computed(() => '/api/logs/upload')
     const uploadHeaders = computed(() => ({
-      Authorization: `Bearer ${store.state.auth.token}`,
-      'X-Decrypt-Key': decryptKey.value, // 添加密钥到请求头
-      'X-Device-ID': uploadDeviceId.value || deviceId.value, // 添加设备编号到请求头
+      Authorization: `Bearer ${auth.token}`,
+      'X-Decrypt-Key': decryptKey.value.trim(),
+      'X-Device-ID': deviceId.value.trim(),
       'X-Device-Model-ID': uploadDeviceModel.value ? String(uploadDeviceModel.value) : '',
       'X-Series-ID': currentSeriesId.value ? String(currentSeriesId.value) : ''
     }))
@@ -1106,15 +1108,8 @@ export default {
       if (!currentSeriesId.value || !uploadDeviceModel.value) {
         return false
       }
-      // 如果是设备操作上传模式，则只需要有设备编号
-      if (isDeviceUpload.value && uploadDeviceId.value) {
-        return true
-      }
-      // 如果是普通上传模式，需要同时有密钥和设备编号
-      if (!isDeviceUpload.value) {
-        return decryptKey.value.trim() && deviceId.value.trim()
-      }
-      return false
+      const key = decryptKey.value.trim()
+      return Boolean(deviceId.value.trim()) && (key ? KEY_FORMAT.test(key) : storedKeyAvailable.value)
     })
     
     // 详细日志列表相关计算属性
@@ -1198,8 +1193,8 @@ export default {
     })
     
     // 权限相关计算属性
-    const userRole = computed(() => store.state.auth.user?.role_id)
-    const userId = computed(() => store.state.auth.user?.id)
+    const userRole = computed(() => auth.user?.role_id)
+    const userId = computed(() => auth.user?.id)
     const hasPermission = (p) => store.getters['auth/hasPermission']?.(p)
     const hasDeviceReadPermission = computed(() => store.getters['auth/hasPermission']?.('device:read'))
     
@@ -1592,8 +1587,6 @@ export default {
     const uploadLogForDevice = async (device) => {
       // 设置为设备上传模式
       isDeviceUpload.value = true
-      uploadDeviceId.value = device.device_id
-      console.log('设置设备编号:', uploadDeviceId.value)
       
       // 自动填充设备编号到输入框（用于显示）
       deviceId.value = device.device_id
@@ -1609,19 +1602,6 @@ export default {
         await prefillsUploadDeviceModel(device.device_id)
       }
       
-      // 尝试自动获取该设备的密钥
-      try {
-        const response = await store.dispatch('logs/autoFillKey', device.device_id)
-        if (response.data.key) {
-          decryptKey.value = response.data.key
-          console.log('自动填充密钥:', decryptKey.value)
-        } else {
-          console.log('未找到设备对应的密钥，需要用户手动输入')
-        }
-      } catch (error) {
-        console.warn('自动获取设备密钥失败:', error.message)
-      }
-      
       showUploadDialog.value = true
     }
     
@@ -1630,7 +1610,6 @@ export default {
       // 设置为普通上传模式
       isDeviceUpload.value = false
       // 清空所有输入，确保是空白状态
-      uploadDeviceId.value = ''
       deviceId.value = ''
       decryptKey.value = ''
       keyFileName.value = ''
@@ -1954,14 +1933,14 @@ export default {
       try {
         const res = await api.deviceModels.getList({
           page: 1,
-          limit: 1000,
-          series_id: currentSeriesId.value || undefined,
-          includeInactive: 'false'
+          limit: 100,
+          seriesId: currentSeriesId.value || undefined,
+          includeInactive: false
         })
-        uploadDeviceModelOptionsAll.value = (res.data?.models || []).map(item => ({
+        uploadDeviceModelOptionsAll.value = res.data.items.map(item => ({
           id: item.id,
-          device_model: item.device_model,
-          series_id: item.series_id
+          device_model: item.name,
+          series_id: item.seriesId
         }))
         if (
           uploadDeviceModel.value &&
@@ -1977,15 +1956,9 @@ export default {
       }
     }
 
-    const DEVICE_ID_FORMAT = /^[0-9A-Za-z]+-[0-9A-Za-z]+$/
-    const KEY_FORMAT = /^([0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}$/
+    const DEVICE_ID_FORMAT = /^[0-9A-Za-z]+-[0-9A-Za-z]+(?:-MMS)?$/i
     let prefillModelSeq = 0
-    let autoFillKeySeq = 0
-    let autoFillDeviceIdSeq = 0
     let deviceIdAutoFillTimer = null
-    let keyAutoFillTimer = null
-    // 程序写入密钥/编号时置位，避免双向 watch 互触发覆盖用户刚输入的一侧
-    let autoFillApplying = false
 
     const applyUploadDeviceModel = (modelId, modelName = '', seriesId = currentSeriesId.value) => {
       const normalizedId = Number(modelId)
@@ -2013,67 +1986,24 @@ export default {
 
     const prefillsUploadDeviceModel = async (targetDeviceId) => {
       const did = String(targetDeviceId || '').trim()
-      if (!did || !currentSeriesId.value) return
+      const seriesId = currentSeriesId.value
+      const previousModel = uploadDeviceModel.value
+      if (!did || !seriesId) return
       const seq = ++prefillModelSeq
       try {
-        const res = await api.logs.autoFillDeviceModel(did, {
-          series_id: currentSeriesId.value
-        })
-        if (seq !== prefillModelSeq) return
-        applyUploadDeviceModel(res.data?.device_model_id, res.data?.device_model, currentSeriesId.value)
+        const res = await api.logs.autoFillDeviceModel(did, seriesId)
+        if (seq !== prefillModelSeq || did !== deviceId.value.trim() || seriesId !== currentSeriesId.value || previousModel !== uploadDeviceModel.value) return
+        applyUploadDeviceModel(res.data.deviceModelId, res.data.deviceModel, seriesId)
       } catch (error) {
         console.warn('自动填充设备型号失败:', error?.message || error)
       }
     }
 
-    // 按设备编号同步密钥（匹配到则覆盖，未匹配则保持现状）
-    const syncKeyFromDeviceId = async (targetDeviceId) => {
-      if (!showUploadDialog.value) return
-      const did = String(targetDeviceId || '').trim()
-      if (!did || !DEVICE_ID_FORMAT.test(did)) return
-      const seq = ++autoFillKeySeq
-      try {
-        const response = await store.dispatch('logs/autoFillKey', did)
-        if (seq !== autoFillKeySeq) return
-        const key = String(response?.data?.key || '').trim()
-        if (!key) return
-        autoFillApplying = true
-        decryptKey.value = key
-        keyError.value = ''
-        await nextTick()
-        autoFillApplying = false
-      } catch (_) {
-        autoFillApplying = false
-      }
-    }
-
-    // 按密钥同步设备编号（匹配到则覆盖，并补型号）
-    const syncDeviceIdFromKey = async (targetKey) => {
-      if (!showUploadDialog.value) return
-      const key = String(targetKey || '').trim()
-      if (!key || !KEY_FORMAT.test(key)) return
-      const seq = ++autoFillDeviceIdSeq
-      try {
-        const response = await store.dispatch('logs/autoFillDeviceId', key)
-        if (seq !== autoFillDeviceIdSeq) return
-        const did = String(response?.data?.device_id || '').trim()
-        if (!did) return
-        autoFillApplying = true
-        deviceId.value = did
-        deviceIdError.value = ''
-        await nextTick()
-        autoFillApplying = false
-        if (currentSeriesId.value) {
-          await prefillsUploadDeviceModel(did)
-        }
-      } catch (_) {
-        autoFillApplying = false
-      }
-    }
+    const storedKeyAvailable = useLogKeyAutofill({ visible: showUploadDialog, fileNames: () => uploadFileList.value.map(file => file.name),
+      deviceNumber: deviceId, decryptKey, seriesId: currentSeriesId, keyError, numberError: deviceIdError })
 
     // 用户修改设备编号 → 同步密钥 + 型号
     watch(deviceId, (next) => {
-      if (autoFillApplying) return
       if (deviceIdAutoFillTimer) {
         clearTimeout(deviceIdAutoFillTimer)
         deviceIdAutoFillTimer = null
@@ -2086,23 +2016,6 @@ export default {
         if (currentSeriesId.value) {
           prefillsUploadDeviceModel(did)
         }
-        syncKeyFromDeviceId(did)
-      }, 400)
-    })
-
-    // 用户修改密钥 → 同步设备编号（再带型号）
-    watch(decryptKey, (next) => {
-      if (autoFillApplying) return
-      if (keyAutoFillTimer) {
-        clearTimeout(keyAutoFillTimer)
-        keyAutoFillTimer = null
-      }
-      if (!showUploadDialog.value) return
-      const key = String(next || '').trim()
-      if (!key || !KEY_FORMAT.test(key)) return
-      keyAutoFillTimer = setTimeout(() => {
-        keyAutoFillTimer = null
-        syncDeviceIdFromKey(key)
       }, 400)
     })
 
@@ -2165,22 +2078,13 @@ export default {
         return
       }
       
-      // 验证输入（根据模式进行不同验证）
-      if (isDeviceUpload.value) {
-        // 设备上传模式：只需要验证设备编号存在
-        if (!uploadDeviceId.value) {
-          ElMessage.error(t('logs.messages.deviceIdRequired'))
-          return
-        }
-      } else {
-        // 普通上传模式：需要验证密钥和设备编号
-      if (!decryptKey.value.trim()) {
+      if (!decryptKey.value.trim() && !storedKeyAvailable.value) {
         ElMessage.error(t('logs.messages.needDecryptKeyOrFile'))
         return
       }
       
       // 验证密钥格式
-      if (!KEY_FORMAT.test(decryptKey.value)) {
+      if (decryptKey.value && !KEY_FORMAT.test(decryptKey.value.trim())) {
         ElMessage.error(t('logs.messages.invalidKeyFormat'))
         return
       }
@@ -2190,13 +2094,9 @@ export default {
         return
       }
       
-        // 验证设备编号格式
-      if (deviceId.value && deviceId.value !== '0000-00') {
-        if (!DEVICE_ID_FORMAT.test(deviceId.value)) {
-          ElMessage.error(t('logs.messages.invalidDeviceIdFormat'))
-          return
-        }
-        }
+      if (deviceId.value !== '0000-00' && !DEVICE_ID_FORMAT.test(deviceId.value)) {
+        ElMessage.error(t('logs.messages.invalidDeviceIdFormat'))
+        return
       }
       
       // 记录当前上传的设备编号（用于自动展开）
@@ -2287,7 +2187,6 @@ export default {
         decryptKey.value = ''
         keyFileName.value = ''
         deviceId.value = ''
-        uploadDeviceId.value = ''
         keyError.value = ''
         deviceIdError.value = ''
         uploadDeviceModel.value = null
@@ -2436,10 +2335,6 @@ export default {
           clearTimeout(deviceIdAutoFillTimer)
           deviceIdAutoFillTimer = null
         }
-        if (keyAutoFillTimer) {
-          clearTimeout(keyAutoFillTimer)
-          keyAutoFillTimer = null
-        }
         if (statusUpdateTimer) {
           clearInterval(statusUpdateTimer)
         }
@@ -2467,9 +2362,6 @@ export default {
 
     const onUploadSuccess = (response, file, fileList) => {
       console.log('上传成功:', response)
-      
-      // 更新手动跟踪的文件列表
-      updateUploadFileList(fileList)
       
       // 检查是否所有文件都上传完成
       const allUploaded = fileList.length > 0 && fileList.every(f => f.status === 'success')
@@ -2592,33 +2484,9 @@ export default {
       ElMessage.error(t('logs.errors.maxFilesExceeded'))
     }
     
-    const onFileChange = (file, fileList) => {
-      updateUploadFileList(fileList)
-    }
-    
-    const onFileRemove = (file, fileList) => {
-      updateUploadFileList(fileList)
-    }
-
-    // 删除单个文件
-    const removeFile = (index) => {
-      uploadFileList.value.splice(index, 1)
-    }
-
-    // 空闲时批量更新文件列表并预计算显示字段，减少同步阻塞
     const scheduleUpdate = (fn) => {
       const idle = window.requestIdleCallback || ((cb) => setTimeout(() => cb({ timeRemaining: () => 0 }), 1))
       idle(() => fn())
-    }
-    const updateUploadFileList = (rawList) => {
-      const normalized = (rawList || []).map(f => {
-        const size = f.size || f.raw?.size || 0
-        const sizeText = formatFileSize(size)
-        return { ...f, sizeText }
-      })
-      scheduleUpdate(() => {
-        uploadFileList.value = normalized
-      })
     }
     
     const handleParse = async (row) => {
@@ -3008,7 +2876,7 @@ export default {
         return log.status === 'parsed'
       }
       if (store.getters['auth/hasPermission']?.('log:read_all')) {
-        return log.status === 'parsed' && log.uploader_id === (store.state.auth.user?.id)
+        return log.status === 'parsed' && log.uploader_id === userId.value
       }
       return false
     }
@@ -3118,9 +2986,7 @@ export default {
       onUploadSuccess,
       onUploadError,
       onExceed,
-      onFileChange,
-      onFileRemove,
-      removeFile,
+      onUploadProgress,
       handleParse,
       handleDownload,
       handleDelete,
@@ -3135,11 +3001,11 @@ export default {
       userRole,
       decryptKey,
       keyUploadRef,
+      storedKeyAvailable,
       keyFileName,
       deviceId,
       filterDeviceId,
       uploadFileList,
-      uploadDeviceId,
       currentUploadDeviceId,
       uploadDeviceModel,
       uploadDeviceModelError,

@@ -66,9 +66,6 @@
         "requiredPermissions": [
           "log:upload"
         ],
-        "permissionBypassChannels": [
-          "dingtalk"
-        ],
         "audit": true
       }
     }

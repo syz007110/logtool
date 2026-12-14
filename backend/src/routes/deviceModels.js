@@ -6,7 +6,7 @@ const { checkPermission, checkPermissionAny } = require('../middlewares/permissi
 const {
   listDeviceModels,
   createDeviceModel,
-  updateDeviceModel,
+  updateDeviceModelStatus,
   deleteDeviceModel
 } = require('../controllers/deviceModelController');
 
@@ -19,8 +19,8 @@ router.get(
 );
 
 // 字典维护：走设备管理权限（管理员/专家）
-router.post('/', auth, checkPermission('device:update'), createDeviceModel);
-router.put('/:id', auth, checkPermission('device:update'), updateDeviceModel);
+router.post('/', auth, checkPermission('device:create'), createDeviceModel);
+router.patch('/:id/status', auth, checkPermission('device:update'), updateDeviceModelStatus);
 router.delete('/:id', auth, checkPermission('device:delete'), deleteDeviceModel);
 
 module.exports = router;

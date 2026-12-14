@@ -19,6 +19,14 @@ const SurgeryExportPending = require('../models/surgeryExportPending');
 const SurgeryAnalysisTaskMeta = require('../models/surgeryAnalysisTaskMeta');
 const { logProcessingQueue } = require('../config/queue');
 
+async function buildSurgeryDeviceFilter(deviceNumber) {
+  const normalized = String(deviceNumber || '').trim();
+  if (!normalized) return null;
+  const rows = await Device.findAll({ where: { device_id: normalized }, attributes: ['id'] });
+  const refIds = rows.map((row) => Number(row.id)).filter((id) => Number.isInteger(id) && id > 0);
+  return { device_ref_id: { [Op.in]: refIds.length ? refIds : [0] } };
+}
+
 // 将Date对象转换为原始时间字符串（不进行时区转换）
 function formatRawDateTime(dateLike) {
   if (!dateLike) return null;
@@ -113,7 +121,7 @@ exports.listSurgeries = async (req, res) => {
     const { device_id, page = 1, limit = 20, type, time_range_start, time_range_end, skip_count, include_structured_data } = req.query;
     const where = {};
     if (device_id) {
-      where.device_id = String(device_id);
+      Object.assign(where, await buildSurgeryDeviceFilter(device_id));
     }
 
     if (type === 'fault') {
@@ -223,11 +231,18 @@ exports.listSurgeries = async (req, res) => {
     // 附带医院名称（通过 device.hospital_id 关联 hospital_master，不读取设备历史 hospital 字段）
     try {
       const allDeviceIds = Array.from(new Set((rows || []).map(r => r.device_id).filter(Boolean)));
+      const allDeviceRefIds = Array.from(new Set((rows || []).map(r => Number(r.device_ref_id)).filter(id => Number.isInteger(id) && id > 0)));
       let deviceIdToHospital = new Map();
-      if (allDeviceIds.length > 0) {
+      let deviceRefToHospital = new Map();
+      if (allDeviceIds.length > 0 || allDeviceRefIds.length > 0) {
         const devices = await Device.findAll({
-          where: { device_id: { [Op.in]: allDeviceIds } },
-          attributes: ['device_id', 'hospital_id'],
+          where: {
+            [Op.or]: [
+              ...(allDeviceRefIds.length ? [{ id: { [Op.in]: allDeviceRefIds } }] : []),
+              ...(allDeviceIds.length ? [{ device_id: { [Op.in]: allDeviceIds } }] : [])
+            ]
+          },
+          attributes: ['id', 'device_id', 'hospital_id'],
           include: [{
             model: HospitalMaster,
             as: 'HospitalMaster',
@@ -238,13 +253,18 @@ exports.listSurgeries = async (req, res) => {
         deviceIdToHospital = new Map(
           devices.map(d => [d.device_id, d.HospitalMaster?.hospital_name_std || null])
         );
+        deviceRefToHospital = new Map(
+          devices.filter(d => Number.isInteger(Number(d.id)))
+            .map(d => [Number(d.id), d.HospitalMaster?.hospital_name_std || null])
+        );
       }
 
       // 为每条手术记录附加 hospital_names（兼容字段）与 hospital_name
       rows.forEach(r => {
         const did = r.device_id || null;
         const pending = pendingBySurgeryId.get(r.surgery_id) || null;
-        const hospital = did ? (deviceIdToHospital.get(did) || null) : null;
+        const hospital = deviceRefToHospital.get(Number(r.device_ref_id))
+          || (did ? (deviceIdToHospital.get(did) || null) : null);
         const hospitals = hospital ? [hospital] : [];
         r.setDataValue('hospital_names', hospitals);
         r.setDataValue('hospital_name', hospitals.length > 0 ? hospitals[0] : null);
@@ -423,12 +443,14 @@ exports.listSurgeriesByDevice = async (req, res) => {
     }
 
     let seriesDeviceIds = null;
+    let seriesDeviceRefIds = null;
     if (seriesIdNum) {
       const seriesDevices = await Device.findAll({
         where: { series_id: seriesIdNum },
-        attributes: ['device_id']
+        attributes: ['id', 'device_id']
       });
       seriesDeviceIds = seriesDevices.map((d) => d.device_id).filter(Boolean);
+      seriesDeviceRefIds = seriesDevices.map((d) => Number(d.id)).filter((id) => Number.isInteger(id) && id > 0);
       if (seriesDeviceIds.length === 0) {
         return res.json({
           success: true,
@@ -473,7 +495,7 @@ exports.listSurgeriesByDevice = async (req, res) => {
             attributes: [],
             required: false
           }],
-          attributes: ['device_id'],
+          attributes: ['id', 'device_id'],
           subQuery: false,
           limit: 5000 // 安全上限：避免 keyword 过宽导致返回过多设备
         });
@@ -493,8 +515,8 @@ exports.listSurgeriesByDevice = async (req, res) => {
     const pgBinds = [];
 
     if (seriesDeviceIds) {
-      pgWhereParts.push(`device_id = ANY($${pgParamIndex}::text[])`);
-      pgBinds.push(seriesDeviceIds);
+      pgWhereParts.push(`device_ref_id = ANY($${pgParamIndex}::bigint[])`);
+      pgBinds.push(seriesDeviceRefIds || []);
       pgParamIndex += 1;
     }
 
@@ -530,31 +552,74 @@ exports.listSurgeriesByDevice = async (req, res) => {
 
     const pendingByDeviceCte = hasPendingTable
       ? `
+      pending_raw AS (
+        SELECT
+          s.device_ref_id AS existing_device_ref_id,
+          s.device_id AS existing_device_id,
+          p.new_data
+        FROM surgery_export_pending p
+        LEFT JOIN surgeries s ON s.id = p.existing_postgresql_id
+      ),
       pending_by_device AS (
         SELECT
           COALESCE(
-            s.device_id,
-            p.new_data->'postgresqlData'->>'device_id',
-            p.new_data->'newData'->>'device_id'
+            existing_device_ref_id,
+            CASE
+              WHEN COALESCE(
+                new_data->'postgresqlData'->>'device_ref_id',
+                new_data->'newData'->>'device_ref_id'
+              ) ~ '^[0-9]+$'
+              THEN COALESCE(
+                new_data->'postgresqlData'->>'device_ref_id',
+                new_data->'newData'->>'device_ref_id'
+              )::bigint
+              ELSE NULL
+            END
+          ) AS device_ref_id,
+          COALESCE(
+            existing_device_id,
+            new_data->'postgresqlData'->>'device_id',
+            new_data->'newData'->>'device_id'
           ) AS device_id,
           COUNT(*) AS pending_confirm_count
-        FROM surgery_export_pending p
-        LEFT JOIN surgeries s ON s.id = p.existing_postgresql_id
-        WHERE COALESCE(
-          s.device_id,
-          p.new_data->'postgresqlData'->>'device_id',
-          p.new_data->'newData'->>'device_id'
-        ) IS NOT NULL
-        AND COALESCE(
-          s.device_id,
-          p.new_data->'postgresqlData'->>'device_id',
-          p.new_data->'newData'->>'device_id'
-        ) <> ''
-        GROUP BY COALESCE(
-          s.device_id,
-          p.new_data->'postgresqlData'->>'device_id',
-          p.new_data->'newData'->>'device_id'
+        FROM pending_raw
+        WHERE (
+          COALESCE(existing_device_ref_id,
+            CASE
+              WHEN COALESCE(
+                new_data->'postgresqlData'->>'device_ref_id',
+                new_data->'newData'->>'device_ref_id'
+              ) ~ '^[0-9]+$'
+              THEN COALESCE(
+                new_data->'postgresqlData'->>'device_ref_id',
+                new_data->'newData'->>'device_ref_id'
+              )::bigint
+              ELSE NULL
+            END
+          ) IS NOT NULL
+          OR NULLIF(BTRIM(COALESCE(existing_device_id,
+            new_data->'postgresqlData'->>'device_id',
+            new_data->'newData'->>'device_id'
+          )), '') IS NOT NULL
         )
+        GROUP BY
+          COALESCE(existing_device_ref_id,
+            CASE
+              WHEN COALESCE(
+                new_data->'postgresqlData'->>'device_ref_id',
+                new_data->'newData'->>'device_ref_id'
+              ) ~ '^[0-9]+$'
+              THEN COALESCE(
+                new_data->'postgresqlData'->>'device_ref_id',
+                new_data->'newData'->>'device_ref_id'
+              )::bigint
+              ELSE NULL
+            END
+          ),
+          COALESCE(existing_device_id,
+            new_data->'postgresqlData'->>'device_id',
+            new_data->'newData'->>'device_id'
+          )
       )`
       : `
       pending_by_device AS (
@@ -569,23 +634,27 @@ exports.listSurgeriesByDevice = async (req, res) => {
       WITH
       grouped AS (
         SELECT
+          device_ref_id,
           device_id,
           COUNT(*) AS surgery_count,
           MAX(start_time) AS latest_surgery_time
         FROM surgeries
         WHERE device_id IS NOT NULL AND device_id <> ''
         ${pgWhereSql}
-        GROUP BY device_id
+        GROUP BY device_ref_id, device_id
       ),
       ${pendingByDeviceCte}
       SELECT
+        g.device_ref_id,
         g.device_id,
         g.surgery_count,
         g.latest_surgery_time,
         COALESCE(p.pending_confirm_count, 0) AS pending_confirm_count,
         COUNT(*) OVER() AS total_groups
       FROM grouped g
-      LEFT JOIN pending_by_device p ON p.device_id = g.device_id
+      LEFT JOIN pending_by_device p ON (
+        p.device_ref_id = g.device_ref_id
+      )
       ORDER BY g.latest_surgery_time DESC NULLS LAST
       LIMIT $${pgParamIndex} OFFSET $${pgParamIndex + 1}
     `;
@@ -599,14 +668,20 @@ exports.listSurgeriesByDevice = async (req, res) => {
     const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
 
     const pageDeviceIds = (dataRows || []).map(r => r.device_id).filter(Boolean);
+    const pageDeviceRefIds = (dataRows || []).map(r => Number(r.device_ref_id)).filter(id => Number.isInteger(id) && id > 0);
 
     // MySQL：补齐当前页设备信息
     const deviceIdToInfo = new Map();
-    if (pageDeviceIds.length > 0) {
+    if (pageDeviceIds.length > 0 || pageDeviceRefIds.length > 0) {
       try {
         const devices = await Device.findAll({
-          where: { device_id: { [Op.in]: pageDeviceIds } },
-          attributes: ['device_id', 'device_model_id', 'hospital_id', 'series_id'],
+          where: {
+            [Op.or]: [
+              ...(pageDeviceRefIds.length ? [{ id: { [Op.in]: pageDeviceRefIds } }] : []),
+              ...(pageDeviceIds.length ? [{ device_id: { [Op.in]: pageDeviceIds } }] : [])
+            ]
+          },
+          attributes: ['id', 'device_id', 'device_model_id', 'hospital_id', 'series_id'],
           include: [
             {
               model: HospitalMaster,
@@ -623,12 +698,14 @@ exports.listSurgeriesByDevice = async (req, res) => {
           ]
         });
         devices.forEach(d => {
-          deviceIdToInfo.set(d.device_id, {
+          const info = {
             hospital_name: d.HospitalMaster?.hospital_name_std || null,
             device_model: d.DeviceModel?.device_model || null,
             device_model_id: d.DeviceModel?.id || d.device_model_id || null,
             series_id: d.DeviceModel?.series_id || d.series_id || null
-          });
+          };
+          deviceIdToInfo.set(`ref:${Number(d.id)}`, info);
+          deviceIdToInfo.set(d.device_id, info);
         });
       } catch (_) {
         // ignore
@@ -636,7 +713,9 @@ exports.listSurgeriesByDevice = async (req, res) => {
     }
 
     const device_groups = (dataRows || []).map(r => {
-      const info = deviceIdToInfo.get(r.device_id) || {};
+      const info = deviceIdToInfo.get(`ref:${Number(r.device_ref_id)}`)
+        || deviceIdToInfo.get(r.device_id)
+        || {};
       return {
         device_id: r.device_id || '未知设备',
         hospital_name: info.hospital_name || null,
@@ -676,6 +755,8 @@ exports.getSurgeryTimeFilters = async (req, res) => {
     }
 
     const { postgresqlSequelize } = require('../config/postgresql');
+    const deviceRows = await Device.findAll({ where: { device_id: String(device_id).trim() }, attributes: ['id'] });
+    const deviceRefIds = deviceRows.map((row) => Number(row.id)).filter((id) => Number.isInteger(id) && id > 0);
 
     // 使用PostgreSQL的生成列 start_year, start_month, start_day
     // 注意：PostgreSQL中使用 $1, $2 等位置参数
@@ -685,7 +766,7 @@ exports.getSurgeryTimeFilters = async (req, res) => {
         start_month AS month,
         start_day AS day
       FROM surgeries
-      WHERE device_id = $1
+      WHERE device_ref_id = ANY($1::bigint[])
         AND start_time IS NOT NULL
         AND start_year IS NOT NULL
       ORDER BY year DESC, month DESC, day DESC
@@ -694,7 +775,7 @@ exports.getSurgeryTimeFilters = async (req, res) => {
     // PostgreSQL Sequelize的query方法
     // 注意：PostgreSQL Sequelize的query方法总是返回 [results, metadata] 格式
     const result = await postgresqlSequelize.query(query, {
-      bind: [device_id]
+      bind: [deviceRefIds]
     });
 
     // 处理返回值：PostgreSQL Sequelize返回 [rows, metadata]
@@ -782,11 +863,13 @@ exports.getAnalysisTaskMetaByDevice = async (req, res) => {
       return res.status(400).json({ success: false, message: 'device_id is required' });
     }
 
-    if (typeof SurgeryAnalysisTaskMeta.ensureTable === 'function') {
-      await SurgeryAnalysisTaskMeta.ensureTable();
-    }
+    const deviceRows = await Device.findAll({ where: { device_id: deviceId }, attributes: ['id'] });
+    const deviceRefIds = deviceRows.map((row) => Number(row.id)).filter((id) => Number.isInteger(id) && id > 0);
+
     const rows = await SurgeryAnalysisTaskMeta.findAll({
-      where: { device_id: deviceId },
+      where: {
+        device_ref_id: { [Op.in]: deviceRefIds.length ? deviceRefIds : [0] }
+      },
       order: [['updated_at', 'DESC']],
       attributes: [
         'id',
@@ -822,9 +905,6 @@ exports.deleteAnalysisTaskMeta = async (req, res) => {
       return res.status(400).json({ success: false, message: 'invalid id' });
     }
 
-    if (typeof SurgeryAnalysisTaskMeta.ensureTable === 'function') {
-      await SurgeryAnalysisTaskMeta.ensureTable();
-    }
 
     const row = await SurgeryAnalysisTaskMeta.findByPk(metaId);
     if (!row) {

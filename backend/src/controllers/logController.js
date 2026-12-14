@@ -5,11 +5,13 @@ const ErrorCode = require('../models/error_code');
 const AnalysisCategory = require('../models/analysis_category');
 const { sequelize } = require('../models');
 const Device = require('../models/device');
-const DeviceSeriesDict = require('../models/device_series_dict');
+const { getLogDevices, getLogSeriesIds, getLogSeriesCodes } = require('../utils/deviceSeriesBinding');
+const DeviceModelDict = require('../models/device_model_dict');
+const { logOperation } = require('../utils/operationLogger');
+const { UPLOAD_DIR } = require('../services/logFileStorage');
 const HospitalMaster = require('../models/hospital_master');
 const dayjs = require('dayjs');
 const { decryptLogContent } = require('../utils/decryptUtils');
-const { getKeyForDeviceAndDate } = require('../services/deviceKeyService');
 const { extractTimeFromFileName } = require('../utils/logTimeExtractor');
 const { renderEntryExplanation, ensureCacheReady } = require('../services/logParsingService');
 const { deriveFromFullLogCode, translatePrefixText } = require('../utils/explanationPreview');
@@ -26,8 +28,8 @@ const {
   parseAdvancedFilterPayload,
   buildAdvancedFilterExpression
 } = require('../workers/batchAdvancedFilters');
-const { ensureDeviceModelAndSeries } = require('../utils/deviceSeriesBinding');
-const { createLogUploadJob, resolveDeviceBindingByDeviceId } = require('../services/logUploadService');
+const { createLogUploadJob } = require('../services/logUploadService');
+const { maskDeviceKeys, redactKeyMetadata } = require('../utils/deviceKeyFormat');
 const { validateDeviceId } = require('../utils/deviceIdExtractor');
 
 /**
@@ -120,51 +122,6 @@ const LogEntry = {
   bulkCreate: async () => { return []; }
 };
 
-async function resolveSeriesCodeMapByDeviceIds(deviceIds) {
-  const normalizedDeviceIds = Array.from(new Set(
-    (deviceIds || [])
-      .map((id) => String(id || '').trim())
-      .filter(Boolean)
-  ));
-  if (normalizedDeviceIds.length === 0) return new Map();
-
-  const deviceRows = await Device.findAll({
-    where: { device_id: { [Op.in]: normalizedDeviceIds } },
-    attributes: ['device_id', 'series_id']
-  });
-  const seriesIds = Array.from(new Set(
-    (deviceRows || [])
-      .map((row) => Number(row?.series_id))
-      .filter((value) => Number.isInteger(value) && value > 0)
-  ));
-
-  const seriesCodeById = new Map();
-  if (seriesIds.length > 0) {
-    const seriesRows = await DeviceSeriesDict.findAll({
-      where: { id: { [Op.in]: seriesIds } },
-      attributes: ['id', 'series_code']
-    });
-    (seriesRows || []).forEach((row) => {
-      const id = Number(row?.id);
-      const code = String(row?.series_code || '').trim().toUpperCase();
-      if (Number.isInteger(id) && code) {
-        seriesCodeById.set(id, code);
-      }
-    });
-  }
-
-  const deviceSeriesMap = new Map();
-  (deviceRows || []).forEach((row) => {
-    const deviceId = String(row?.device_id || '').trim();
-    const seriesId = Number(row?.series_id);
-    const seriesCode = seriesCodeById.get(seriesId) || null;
-    if (deviceId) {
-      deviceSeriesMap.set(deviceId, seriesCode);
-    }
-  });
-  return deviceSeriesMap;
-}
-
 function localizeExplanationPrefix(row, seriesCode, t) {
   const explanation = String(row?.explanation || '').trim();
   const errorCode = String(row?.error_code || '').trim();
@@ -194,32 +151,17 @@ function localizeExplanationPrefix(row, seriesCode, t) {
   };
 }
 
-async function localizeEntriesExplanationPrefixes(entries, { deviceIdByLogId = null, defaultDeviceId = null, t } = {}) {
+async function localizeEntriesExplanationPrefixes(entries, logs, t) {
   if (!Array.isArray(entries) || entries.length === 0 || typeof t !== 'function') {
     return entries;
   }
 
-  const deviceIds = [];
-  if (defaultDeviceId) deviceIds.push(defaultDeviceId);
-  if (deviceIdByLogId instanceof Map) {
-    deviceIdByLogId.forEach((deviceId) => {
-      if (deviceId) deviceIds.push(deviceId);
-    });
-  }
-  const seriesCodeByDeviceId = await resolveSeriesCodeMapByDeviceIds(deviceIds);
-
-  return entries.map((entry) => {
-    const logId = Number(entry?.log_id);
-    const deviceId = defaultDeviceId
-      || (deviceIdByLogId instanceof Map && Number.isInteger(logId) ? deviceIdByLogId.get(logId) : null)
-      || null;
-    const seriesCode = deviceId ? seriesCodeByDeviceId.get(String(deviceId).trim()) : null;
-    return localizeExplanationPrefix(entry, seriesCode, t);
-  });
+  const codes = await getLogSeriesCodes(logs);
+  return entries.map(entry => localizeExplanationPrefix(entry, codes.get(Number(entry.log_id)), t));
 }
 
 // 从 ClickHouse log_entries 生成解密后的纯文本内容（按给定日志ID与版本）
-async function buildDecryptedContentFromClickHouse(logId, version, { language = 'zh', deviceId = null } = {}) {
+async function buildDecryptedContentFromClickHouse(log, version, language) {
   const client = getClickHouseClient();
   const result = await client.query({
     query: `
@@ -236,7 +178,7 @@ async function buildDecryptedContentFromClickHouse(logId, version, { language = 
       ORDER BY timestamp ASC, row_index ASC
     `,
     query_params: {
-      log_id: Number(logId),
+      log_id: Number(log.id),
       version: Number(version)
     },
     format: 'JSONEachRow'
@@ -245,21 +187,7 @@ async function buildDecryptedContentFromClickHouse(logId, version, { language = 
 
   if (!rows || rows.length === 0) return '';
 
-  let seriesCode = null;
-  const normalizedDeviceId = String(deviceId || '').trim();
-  if (normalizedDeviceId) {
-    const device = await Device.findOne({
-      where: { device_id: normalizedDeviceId },
-      attributes: ['series_id']
-    });
-    const seriesId = Number(device?.series_id);
-    if (Number.isInteger(seriesId) && seriesId > 0) {
-      const series = await DeviceSeriesDict.findByPk(seriesId, {
-        attributes: ['series_code']
-      });
-      seriesCode = String(series?.series_code || '').trim().toUpperCase() || null;
-    }
-  }
+  const seriesCode = (await getLogSeriesCodes([log])).get(log.id);
   const fixedT = (() => {
     try {
       const i18next = require('i18next');
@@ -293,16 +221,32 @@ const pushLogStatusChange = (logId, oldStatus, newStatus) => {
         websocketService.pushLogStatusChange(log.device_id, logId, newStatus, oldStatus);
       }
     }).catch(err => {
-      console.warn('推送状态变化失败:', err.message);
+      console.warn('推送状态变化失败:', maskDeviceKeys(err.message));
     });
   } catch (error) {
-    console.warn('WebSocket 推送失败:', error.message);
+    console.warn('WebSocket 推送失败:', maskDeviceKeys(error.message));
   }
 };
 
 // 已移除 HanLP 相关调用
 const SequelizeLib = require('sequelize');
 const Op = SequelizeLib.Op;
+
+// 日志按稳定的 devices.id 查询；device_id 仅保留为历史展示快照。
+async function buildLogDeviceFilter(deviceNumber) {
+  const normalized = String(deviceNumber || '').trim();
+  if (!normalized) return null;
+
+  const devices = await Device.findAll({
+    where: { device_id: normalized },
+    attributes: ['id']
+  });
+  const deviceRefIds = devices
+    .map((device) => Number(device?.id))
+    .filter((id) => Number.isInteger(id) && id > 0);
+
+  return { device_ref_id: { [Op.in]: deviceRefIds.length ? deviceRefIds : [0] } };
+}
 
 // FULLTEXT(explanation) 索引检测与缓存（5分钟）
 let ftExplanationCache = { has: null, at: 0 };
@@ -536,7 +480,7 @@ const getSearchTemplates = async (req, res) => {
     const data = JSON.parse(raw || '[]');
     return res.json({ templates: data });
   } catch (e) {
-    return res.status(500).json({ message: req.t('log.searchTemplates.readFailed'), error: e.message });
+    return res.status(500).json({ message: req.t('log.searchTemplates.readFailed'), error: maskDeviceKeys(e.message) });
   }
 };
 
@@ -550,13 +494,12 @@ const importSearchTemplates = async (req, res) => {
     fs.writeFileSync(templatesPath, JSON.stringify(templates, null, 2), 'utf-8');
     return res.json({ success: true });
   } catch (e) {
-    return res.status(500).json({ message: req.t('log.searchTemplates.importFailed'), error: e.message });
+    return res.status(500).json({ message: req.t('log.searchTemplates.importFailed'), error: maskDeviceKeys(e.message) });
   }
 };
 
 // 已移除 NLP 相关接口
 
-const UPLOAD_DIR = path.join(__dirname, '../../uploads/logs');
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 // 获取日志列表
@@ -585,7 +528,7 @@ const getLogs = async (req, res) => {
     }
 
     if (device_id) {
-      where.device_id = device_id;
+      Object.assign(where, await buildLogDeviceFilter(device_id));
     }
     // 仅看自己：uploader_id 等于当前用户
     const truthy = (v) => {
@@ -711,59 +654,29 @@ const getLogs = async (req, res) => {
       ]
     });
 
-    // 第二步：获取所有相关的设备ID
-    const deviceIds = [...new Set(logs.map(log => log.device_id).filter(id => id))];
-
-    // 第三步：批量查询设备信息
-    let deviceMap = {};
-    if (deviceIds.length > 0) {
-      try {
-        const devices = await Device.findAll({
-          where: { device_id: deviceIds },
-          attributes: ['device_id', 'device_model_id', 'hospital_id'],
-          include: [
-            {
-              model: HospitalMaster,
-              as: 'HospitalMaster',
-              attributes: ['hospital_name_std'],
-              required: false
-            },
-            {
-              model: DeviceModelDict,
-              as: 'DeviceModel',
-              attributes: ['id', 'device_model', 'series_id'],
-              required: false
-            }
-          ]
-        });
-
-        // 创建设备ID到设备信息的映射
-        devices.forEach(device => {
-          deviceMap[device.device_id] = device;
-        });
-      } catch (deviceError) {
-        console.warn('查询设备信息失败，将使用默认值:', deviceError.message);
-        deviceMap = {};
-      }
+    let devices = new Map();
+    try {
+      devices = await getLogDevices(logs, [
+        { model: HospitalMaster, as: 'HospitalMaster', attributes: ['hospital_name_std'], required: false },
+        { model: DeviceModelDict, as: 'DeviceModel', attributes: ['device_model'], required: false }
+      ]);
+    } catch (deviceError) {
+      console.warn('查询设备信息失败，将使用默认值:', maskDeviceKeys(deviceError.message));
     }
 
-    // 第四步：合并日志和设备信息
     const processedLogs = logs.map(log => {
-      const logData = log.toJSON();
-      const deviceInfo = deviceMap[logData.device_id];
-
+      const deviceInfo = devices.get(log.id);
       return {
-        ...logData,
-        hospital_name: deviceInfo?.HospitalMaster?.hospital_name_std || null,
-        device_name: deviceInfo?.DeviceModel?.device_model || req.t('log.unknownDevice')
+        ...log.toJSON(),
+        hospital_name: maskDeviceKeys(deviceInfo?.HospitalMaster?.hospital_name_std) || null,
+        device_name: maskDeviceKeys(deviceInfo?.DeviceModel?.device_model) || req.t('log.unknownDevice')
       };
     });
 
     res.json({ logs: processedLogs, total });
   } catch (err) {
-    console.error('获取日志列表失败:', err);
-    console.error('错误堆栈:', err.stack);
-    res.status(500).json({ message: req.t('log.listFailed'), error: err.message });
+    console.error('获取日志列表失败:', maskDeviceKeys(err.message));
+    res.status(500).json({ message: req.t('log.listFailed'), error: maskDeviceKeys(err.message) });
   }
 };
 
@@ -774,14 +687,22 @@ const getLogTimeFilters = async (req, res) => {
       return res.status(400).json({ success: false, message: 'device_id is required' });
     }
 
-    const replacements = { deviceId: device_id };
+    const normalizedDeviceId = String(device_id).trim();
+    const deviceRows = await Device.findAll({
+      where: { device_id: normalizedDeviceId },
+      attributes: ['id']
+    });
+    const deviceRefIds = deviceRows
+      .map((device) => Number(device?.id))
+      .filter((id) => Number.isInteger(id) && id > 0);
+    const replacements = { deviceRefIds: deviceRefIds.length ? deviceRefIds : [0] };
     const query = `
       SELECT DISTINCT
         COALESCE(file_year, CASE WHEN original_name REGEXP '^[0-9]{10,12}_' THEN CAST(SUBSTRING(original_name, 1, 4) AS UNSIGNED) ELSE NULL END) AS year,
         COALESCE(file_month, CASE WHEN original_name REGEXP '^[0-9]{10,12}_' THEN CAST(SUBSTRING(original_name, 5, 2) AS UNSIGNED) ELSE NULL END) AS month,
         COALESCE(file_day, CASE WHEN original_name REGEXP '^[0-9]{10,12}_' THEN CAST(SUBSTRING(original_name, 7, 2) AS UNSIGNED) ELSE NULL END) AS day
       FROM logs
-      WHERE device_id = :deviceId
+      WHERE device_ref_id IN (:deviceRefIds)
         AND (
           file_year IS NOT NULL
           OR original_name REGEXP '^[0-9]{10,12}_'
@@ -832,8 +753,8 @@ const getLogTimeFilters = async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('getLogTimeFilters error:', error);
-    return res.status(500).json({ success: false, message: '获取日志时间筛选项失败', error: error.message });
+    console.error('getLogTimeFilters error:', maskDeviceKeys(error.message));
+    return res.status(500).json({ success: false, message: '获取日志时间筛选项失败', error: maskDeviceKeys(error.message) });
   }
 };
 
@@ -887,7 +808,7 @@ const getLogsByDevice = async (req, res) => {
     }
     if (device_filter && String(device_filter).trim()) {
       // 设备筛选下推到数据库，避免拉全量后再 filter
-      sqlConds.push('LOWER(COALESCE(l.device_id, \'\')) LIKE :deviceLike');
+      sqlConds.push('LOWER(COALESCE(d.device_id, l.device_id, \'\')) LIKE :deviceLike');
       replacements.deviceLike = `%${String(device_filter).toLowerCase().trim()}%`;
     }
     if (seriesIdNum) {
@@ -898,15 +819,16 @@ const getLogsByDevice = async (req, res) => {
     const whereSql = sqlConds.length ? ('WHERE ' + sqlConds.join(' AND ')) : '';
     // count/聚合子查询仅在按系列过滤时才 JOIN devices
     const countJoinSql = seriesIdNum
-      ? 'INNER JOIN devices d ON d.device_id = l.device_id'
+      ? 'INNER JOIN devices d ON d.id = l.device_ref_id'
       : '';
+    const deviceJoinSql = 'LEFT JOIN devices d ON d.id = l.device_ref_id';
 
     // 1) 总数：设备分组后的数量（用于分页）
     // 使用 COUNT(DISTINCT ...)，避免 ONLY_FULL_GROUP_BY 对子查询 GROUP BY 别名/表达式的限制
     const countSql = `
-      SELECT COUNT(DISTINCT COALESCE(l.device_id, '未知设备')) AS total
+      SELECT COUNT(DISTINCT COALESCE(CAST(l.device_ref_id AS CHAR), CONCAT('legacy:', COALESCE(l.device_id, '未知设备')))) AS total
       FROM logs l
-      ${countJoinSql}
+      ${seriesIdNum ? countJoinSql : deviceJoinSql}
       ${whereSql}
     `;
     const countRows = await sequelize.query(countSql, {
@@ -919,7 +841,7 @@ const getLogsByDevice = async (req, res) => {
     // 2) 当前页数据：先按 device_id 聚合，再关联设备信息，兼容 ONLY_FULL_GROUP_BY
     const dataSql = `
       SELECT
-        g.device_id AS device_id,
+        COALESCE(d.device_id, g.device_id) AS device_id,
         hm.hospital_name_std AS hospital_name,
         dm.device_model AS device_model,
         d.device_model_id AS device_model_id,
@@ -929,16 +851,17 @@ const getLogsByDevice = async (req, res) => {
       FROM (
         SELECT
           COALESCE(l.device_id, '未知设备') AS device_id,
+          MAX(l.device_ref_id) AS device_ref_id,
           COUNT(*) AS log_count,
           MAX(l.upload_time) AS latest_update_time
         FROM logs l
-        ${countJoinSql}
+        ${seriesIdNum ? countJoinSql : deviceJoinSql}
         ${whereSql}
-        GROUP BY COALESCE(l.device_id, '未知设备')
+        GROUP BY l.device_ref_id, COALESCE(l.device_id, '未知设备')
         ORDER BY latest_update_time DESC
         LIMIT :limit OFFSET :offset
       ) g
-      LEFT JOIN devices d ON d.device_id = g.device_id
+      LEFT JOIN devices d ON d.id = g.device_ref_id
       LEFT JOIN device_model_dict dm ON dm.id = d.device_model_id
       LEFT JOIN hospital_master hm ON hm.id = d.hospital_id
       ORDER BY g.latest_update_time DESC
@@ -962,7 +885,7 @@ const getLogsByDevice = async (req, res) => {
     }));
 
     res.json({
-      device_groups,
+      device_groups: redactKeyMetadata(device_groups),
       pagination: {
         current_page: page,
         page_size: limit,
@@ -973,8 +896,8 @@ const getLogsByDevice = async (req, res) => {
       }
     });
   } catch (err) {
-    console.error('getLogsByDevice failed:', err);
-    res.status(500).json({ message: req.t('log.deviceGroups.getFailed'), error: err.message });
+    console.error('getLogsByDevice failed:', maskDeviceKeys(err.message));
+    res.status(500).json({ message: req.t('log.deviceGroups.getFailed'), error: maskDeviceKeys(err.message) });
   }
 };
 
@@ -998,7 +921,7 @@ const uploadLog = async (req, res) => {
           }
         }
       } catch (cleanupErr) {
-        console.warn('清理超限上传的临时文件失败:', cleanupErr.message);
+        console.warn('清理超限上传的临时文件失败:', maskDeviceKeys(cleanupErr.message));
       }
       return res.status(413).json({ message: req.t('log.upload.sizeExceeded') });
     }
@@ -1011,53 +934,19 @@ const uploadLog = async (req, res) => {
     // 从请求头获取设备编号
     const deviceId = req.headers['x-device-id'] || '0000-00'; // 默认设备编号
 
-    // 打印监控目标路径相关信息
-    console.log('=== 日志上传监控信息 ===');
-    console.log('上传来源:', source);
-    console.log('客户端ID:', clientId);
-    console.log('设备编号:', deviceId);
-    console.log('上传文件数量:', files.length);
-    console.log('文件列表:');
-    files.forEach((file, index) => {
-      console.log(`  ${index + 1}. ${file.originalname} (${(file.size / 1024 / 1024).toFixed(2)}MB)`);
-    });
+    console.log(`[日志上传] 来源: ${source}, 文件数: ${files.length}, 总字节数: ${totalBytes}`);
 
     // 验证设备编号格式
     if (deviceId !== '0000-00' && !validateDeviceId(deviceId)) {
       return res.status(400).json({ message: req.t('log.upload.invalidDeviceIdFormat') });
     }
 
-    let deviceModelId = req.headers['x-device-model-id'] || req.body?.device_model_id;
-    let seriesIdRaw = req.headers['x-series-id'] || req.body?.series_id;
-    if ((!deviceModelId || !seriesIdRaw) && source === 'auto-upload' && deviceId && deviceId !== '0000-00') {
-      const binding = await resolveDeviceBindingByDeviceId(deviceId);
-      if (!deviceModelId && binding.deviceModelId) deviceModelId = binding.deviceModelId;
-      if (!seriesIdRaw && binding.seriesId) seriesIdRaw = binding.seriesId;
-    }
-    try {
-      await ensureDeviceModelAndSeries({
-        deviceId,
-        deviceModelId,
-        seriesId: seriesIdRaw,
-        // 用户上传必须绑定型号/系列；自动上传若未传则保持兼容
-        required: source !== 'auto-upload'
-      });
-    } catch (bindErr) {
-      try {
-        for (const f of files) {
-          if (f && f.path && fs.existsSync(f.path)) fs.unlinkSync(f.path);
-        }
-      } catch (_) { }
-      return res.status(bindErr.statusCode || 400).json({ message: bindErr.message || '设备型号绑定失败' });
-    }
-
+    const deviceModelId = req.headers['x-device-model-id'] || req.body?.device_model_id;
+    const seriesIdRaw = req.headers['x-series-id'] || req.body?.series_id;
     const uploadedLogs = [];
 
     for (const file of files) {
       try {
-        console.log(`\n--- 处理文件: ${file.originalname} ---`);
-        console.log(`文件大小: ${(file.size / 1024 / 1024).toFixed(2)}MB`);
-        console.log(`设备编号: ${deviceId}`);
         const result = await createLogUploadJob({
           sourceFilePath: file.path,
           originalName: file.originalname,
@@ -1073,11 +962,10 @@ const uploadLog = async (req, res) => {
           requestId: req.requestId || null
         });
 
-        console.log(`✅ 文件 ${file.originalname} 已添加到队列，任务ID: ${result.jobId}`);
+        console.log(`[日志上传] 日志 ${result.logRecord.id} 已入队，任务ID: ${result.jobId}`);
         uploadedLogs.push(result.logRecord);
       } catch (error) {
-        console.error(`处理文件 ${file.originalname} 失败:`, error);
-        console.error('错误堆栈:', error.stack);
+        console.error(`处理文件 ${maskDeviceKeys(file.originalname)} 失败:`, error.code || error.name);
 
         // 删除临时文件
         if (fs.existsSync(file.path)) {
@@ -1089,21 +977,15 @@ const uploadLog = async (req, res) => {
         if (String(error?.code || '') === 'INVALID_DECRYPT_KEY') {
           return res.status(400).json({ message: req.t('log.upload.invalidKeyFormat') });
         }
-        throw new Error(`文件 ${file.originalname} 上传失败: ${error.message}`);
+        if (error.statusCode >= 400 && error.statusCode < 500) {
+          return res.status(error.statusCode).json({ code: error.code, message: maskDeviceKeys(error.message) });
+        }
+        throw error;
       }
     }
 
-    console.log('\n=== 上传完成总结 ===');
-    console.log(`✅ 成功上传 ${uploadedLogs.length} 个文件`);
-    console.log(`📊 设备编号: ${deviceId}`);
-    console.log(`🔑 解密密钥: 已为每个文件自动获取密钥`);
-    console.log(`📤 上传来源: ${source}`);
-    console.log(`🆔 客户端ID: ${clientId || '未提供'}`);
-    console.log('========================\n');
-
     // 操作日志
     try {
-      const { logOperation } = require('../utils/operationLogger');
       await logOperation({
         operation: '日志上传',
         description: `上传 ${uploadedLogs.length} 个日志文件`,
@@ -1127,7 +1009,7 @@ const uploadLog = async (req, res) => {
       device_id: deviceId // 添加设备编号，用于前端自动展开
     });
   } catch (err) {
-    res.status(500).json({ message: req.t('log.upload.failed'), error: err.message });
+    res.status(500).json({ message: req.t('log.upload.failed') });
   }
 };
 
@@ -1170,9 +1052,7 @@ const parseLog = async (req, res) => {
     // 转换为数据库格式并查询正确的释义（统一解析逻辑）
     const entries = [];
     console.log(`🚀 开始处理 ${decryptedEntries.length} 个解密后的日志条目`);
-    const deviceSeriesId = log.device_id
-      ? (await Device.findOne({ where: { device_id: log.device_id }, attributes: ['series_id'] }))?.series_id || null
-      : null;
+    const deviceSeriesId = (await getLogSeriesIds([log])).get(log.id);
 
     let rowIndex = 1;
     const currentVersion = log.version || 1;
@@ -1227,7 +1107,6 @@ const parseLog = async (req, res) => {
       });
     }
 
-    console.log('解析日志释义完成，示例:', entries[0]?.explanation);
 
     // 插入 ClickHouse
     try {
@@ -1243,7 +1122,7 @@ const parseLog = async (req, res) => {
       }
       console.log('✅ 数据库插入完成');
     } catch (insertError) {
-      console.error('❌ 数据库插入失败:', insertError.message);
+      console.error('❌ 数据库插入失败:', maskDeviceKeys(insertError.message));
       throw new Error(`数据库插入失败: ${insertError.message}`);
     }
 
@@ -1258,7 +1137,6 @@ const parseLog = async (req, res) => {
 
     // 操作日志
     try {
-      const { logOperation } = require('../utils/operationLogger');
       await logOperation({
         operation: '日志解析',
         description: `解析日志: ${log.original_name}`,
@@ -1272,8 +1150,8 @@ const parseLog = async (req, res) => {
 
     res.json({ message: req.t('log.parse.success'), count: entries.length });
   } catch (err) {
-    console.error('解析日志失败:', err);
-    res.status(500).json({ message: req.t('log.parse.failed'), error: err.message });
+    console.error('解析日志失败:', maskDeviceKeys(err.message));
+    res.status(500).json({ message: req.t('log.parse.failed'), error: maskDeviceKeys(err.message) });
   }
 };
 
@@ -1297,10 +1175,10 @@ const getQueueStatus = async (req, res) => {
       timestamp: new Date().toISOString()
     });
   } catch (error) {
-    console.error('获取队列状态失败:', error);
+    console.error('获取队列状态失败:', maskDeviceKeys(error.message));
     res.status(500).json({
       message: req.t('log.queue.statusFailed'),
-      error: error.message
+      error: maskDeviceKeys(error.message)
     });
   }
 };
@@ -1331,13 +1209,13 @@ const getGlobalActiveLogTasks = async (req, res) => {
     }));
 
     tasks.sort((a, b) => b.createdAt - a.createdAt);
-    return res.json({ success: true, data: tasks });
+    return res.json({ success: true, data: redactKeyMetadata(tasks) });
   } catch (error) {
-    console.error('获取全局日志活跃任务失败:', error);
+    console.error('获取全局日志活跃任务失败:', maskDeviceKeys(error.message));
     res.status(500).json({
       success: false,
       message: '获取任务列表失败',
-      error: error.message
+      error: maskDeviceKeys(error.message)
     });
   }
 };
@@ -1348,22 +1226,20 @@ const getLogEntries = async (req, res) => {
   const logId = req.params.id;
 
   console.log(`[getLogEntries] ========== 开始处理请求 ==========`);
-  console.log(`[getLogEntries] log_id: ${logId}`);
+  console.log(`[getLogEntries] log_id: ${maskDeviceKeys(logId)}`);
   console.log(`[getLogEntries] 用户信息: ${req.user ? `id=${req.user.id}, role_id=${req.user.role_id}` : '未登录'}`);
 
   try {
     const { id } = req.params;
 
     // 先检查日志是否存在并验证权限
-    console.log(`[getLogEntries] 查询日志记录: id=${id}`);
     const log = await Log.findByPk(id);
 
     if (!log) {
-      console.log(`[getLogEntries] 日志不存在: id=${id}`);
       return res.status(404).json({ message: req.t('log.parse.notFound') });
     }
 
-    console.log(`[getLogEntries] 日志记录找到: id=${log.id}, original_name=${log.original_name}, device_id=${log.device_id}, status=${log.status}, version=${log.version || 1}, upload_time=${log.upload_time}`);
+    console.log(`[getLogEntries] 日志记录找到: id=${log.id}, status=${log.status}, version=${log.version || 1}`);
 
     // 权限控制：普通用户只能查看自己的日志明细
     if (req.user && req.user.role_id === 3) {
@@ -1376,7 +1252,7 @@ const getLogEntries = async (req, res) => {
     const currentVersion = log.version || 1;
     console.log(`[getLogEntries] 当前版本: ${currentVersion}`);
 
-    console.log(`[getLogEntries] 开始查询 ClickHouse: log_id=${id}, version=${currentVersion}`);
+    console.log(`[getLogEntries] 开始查询 ClickHouse: log_id=${log.id}, version=${currentVersion}`);
     const queryStartTime = Date.now();
 
     const result = await getClickHouseClient().query({
@@ -1398,10 +1274,7 @@ const getLogEntries = async (req, res) => {
 
     const parseStartTime = Date.now();
     const rawEntries = await result.json();
-    const entries = await localizeEntriesExplanationPrefixes(rawEntries, {
-      defaultDeviceId: log.device_id,
-      t: req.t
-    });
+    const entries = await localizeEntriesExplanationPrefixes(rawEntries, [log], req.t);
     const parseTime = Date.now() - parseStartTime;
     const totalTime = Date.now() - startTime;
 
@@ -1411,15 +1284,8 @@ const getLogEntries = async (req, res) => {
     res.json({ entries });
   } catch (err) {
     const totalTime = Date.now() - startTime;
-    console.error(`[getLogEntries] 获取日志明细失败: log_id=${logId}, 耗时=${totalTime}ms`);
-    console.error('[getLogEntries] 错误详情:', {
-      message: err.message,
-      stack: err.stack,
-      code: err.code,
-      type: err.type,
-      name: err.name
-    });
-    res.status(500).json({ message: req.t('log.listFailed'), error: err.message });
+    console.error(`[getLogEntries] 获取日志明细失败: log_id=${maskDeviceKeys(logId)}, 耗时=${totalTime}ms`, maskDeviceKeys(err.message));
+    res.status(500).json({ message: req.t('log.listFailed'), error: maskDeviceKeys(err.message) });
   }
 };
 
@@ -1468,11 +1334,9 @@ const getBatchLogEntries = async (req, res) => {
     // 尝试从缓存获取结果
     const cachedResult = await cacheManager.get(cacheKey);
     if (cachedResult) {
-      console.log(`[缓存命中] 批量搜索: ${cacheKey}`);
       return res.json(cachedResult);
     }
 
-    console.log(`[缓存未命中] 执行批量搜索: ${cacheKey}`);
 
     // 构建查询条件
     const where = {};
@@ -1815,7 +1679,7 @@ const getBatchLogEntries = async (req, res) => {
           }
         }
       } catch (e) {
-        console.warn('[时间范围推导] 基于日志文件名推导失败:', e.message);
+        console.warn('[时间范围推导] 基于日志文件名推导失败:', maskDeviceKeys(e.message));
       }
       if (derivedMinTs && derivedMaxTs) {
         console.log(`[时间范围推导] 本地时间窗口转为UTC: ${derivedMinTs.toISOString()} ~ ${derivedMaxTs.toISOString()}`);
@@ -1882,7 +1746,6 @@ const getBatchLogEntries = async (req, res) => {
       });
     } else {
       // 优化查询：并行化 ID/COUNT/MINMAX
-      console.log(`[查询执行] 开始执行数据库查询，条件:`, JSON.stringify(where, null, 2));
       console.log(`[查询优化] 两段式查询 + 并行计数/聚合`);
       const overallStart = Date.now();
 
@@ -1965,7 +1828,6 @@ const getBatchLogEntries = async (req, res) => {
                 // 使用全文索引（BOOLEAN模式支持中文ngram分词）
                 const keyword = raw.replace(/\s+/g, ' +');
                 searchCondition = `(MATCH(log_entries.explanation) AGAINST(${sequelize.escape('+' + keyword)} IN BOOLEAN MODE) OR LOWER(log_entries.error_code) LIKE ${sequelize.escape('%' + String(raw).toLowerCase() + '%')})`;
-                console.log(`[全文索引] 使用FULLTEXT索引搜索关键字: ${raw}`);
               } else {
                 // 回退到LIKE（如果全文索引不存在）
                 searchCondition = `(log_entries.explanation LIKE ${sequelize.escape('%' + raw + '%')} OR LOWER(log_entries.error_code) LIKE ${sequelize.escape('%' + String(raw).toLowerCase() + '%')})`;
@@ -1974,7 +1836,7 @@ const getBatchLogEntries = async (req, res) => {
             } catch (ftError) {
               // 检测失败时回退到LIKE
               searchCondition = `(log_entries.explanation LIKE ${sequelize.escape('%' + raw + '%')} OR LOWER(log_entries.error_code) LIKE ${sequelize.escape('%' + String(raw).toLowerCase() + '%')})`;
-              console.warn(`[全文索引检测失败] 回退到LIKE查询:`, ftError.message);
+              console.warn(`[全文索引检测失败] 回退到LIKE查询:`, maskDeviceKeys(ftError.message));
             }
           }
         }
@@ -2024,10 +1886,9 @@ const getBatchLogEntries = async (req, res) => {
         `;
         }
 
-        console.log(`[SQL] ID查询 (使用${joinInfo.useJoin ? 'EXISTS子查询' : '直接查询'}):\n${idQuery}`);
         const idRows = await sequelize.query(idQuery, {
           type: SequelizeLib.QueryTypes.SELECT,
-          logging: console.log
+          logging: false
         });
         idPhaseTime = Date.now() - idPhaseStart;
         ids = idRows.map(r => r.id);
@@ -2043,7 +1904,7 @@ const getBatchLogEntries = async (req, res) => {
             include: [{ model: Log, as: 'Log', attributes: ['original_name', 'device_id', 'uploader_id', 'upload_time'] }],
             order: baseOrder,
             subQuery: false,
-            logging: console.log
+            logging: false
           })
           : [];
         detailsPhaseTime = Date.now() - detailsPhaseStart;
@@ -2100,9 +1961,9 @@ const getBatchLogEntries = async (req, res) => {
         }
 
         const [countRows, aggRows] = await Promise.all([
-          sequelize.query(countQuery, { type: SequelizeLib.QueryTypes.SELECT, logging: console.log }),
+          sequelize.query(countQuery, { type: SequelizeLib.QueryTypes.SELECT, logging: false }),
           aggQuery
-            ? sequelize.query(aggQuery, { type: SequelizeLib.QueryTypes.SELECT, logging: console.log })
+            ? sequelize.query(aggQuery, { type: SequelizeLib.QueryTypes.SELECT, logging: false })
             : Promise.resolve([{ min_ts: derivedMinTs || null, max_ts: derivedMaxTs || null }])
         ]);
         countPhaseTime = Date.now() - countPhaseStart;
@@ -2146,19 +2007,18 @@ const getBatchLogEntries = async (req, res) => {
 
         try {
           await cacheManager.set(cacheKey, result, cacheManager.cacheConfig.searchCacheTTL);
-          console.log(`[缓存存储] 批量搜索结果已缓存: ${cacheKey}`);
         } catch (cacheError) {
-          console.warn('缓存存储失败:', cacheError.message);
+          console.warn('缓存存储失败:', maskDeviceKeys(cacheError.message));
         }
 
         return res.json(result);
       } else {
         // 原有路径（无分类过滤或包含高级筛选）
         const idPhaseStart = Date.now();
-        const idPhasePromise = LogEntry.findAll({ where, attributes: ['id'], order: baseOrder, offset, limit: limitNum, subQuery: false, indexHints: idIndexHints, logging: console.log });
+        const idPhasePromise = LogEntry.findAll({ where, attributes: ['id'], order: baseOrder, offset, limit: limitNum, subQuery: false, indexHints: idIndexHints, logging: false });
 
         const countPhaseStart = Date.now();
-        const countPhasePromise = LogEntry.findAll({ where, attributes: [[SequelizeLib.fn('COUNT', SequelizeLib.col('id')), 'cnt']], raw: true, indexHints: countAggIndexHints, logging: console.log });
+        const countPhasePromise = LogEntry.findAll({ where, attributes: [[SequelizeLib.fn('COUNT', SequelizeLib.col('id')), 'cnt']], raw: true, indexHints: countAggIndexHints, logging: false });
 
         let aggPhaseStart = null;
         const aggPhasePromise = (shouldIncludeTimeSuggestion && !(derivedMinTs && derivedMaxTs))
@@ -2171,7 +2031,7 @@ const getBatchLogEntries = async (req, res) => {
 
         const detailsPhaseStart = Date.now();
         let entries = ids.length > 0
-          ? await LogEntry.findAll({ where: { id: ids }, attributes, include: [{ model: Log, as: 'Log', attributes: ['original_name', 'device_id', 'uploader_id', 'upload_time'] }], order: baseOrder, subQuery: false, logging: console.log })
+          ? await LogEntry.findAll({ where: { id: ids }, attributes, include: [{ model: Log, as: 'Log', attributes: ['original_name', 'device_id', 'uploader_id', 'upload_time'] }], order: baseOrder, subQuery: false, logging: false })
           : [];
         // 应用层后过滤（昂贵高级筛选）
         if (postFilterAdvanced && entries.length > 0) {
@@ -2231,13 +2091,13 @@ const getBatchLogEntries = async (req, res) => {
 
         const result = { entries, total, page: pageNum, limit: limitNum, totalPages: Math.ceil(total / limitNum), minTimestamp: shouldIncludeTimeSuggestion ? (minTimestamp || derivedMinTs || null) : null, maxTimestamp: shouldIncludeTimeSuggestion ? (maxTimestamp || derivedMaxTs || null) : null };
 
-        try { await cacheManager.set(cacheKey, result, cacheManager.cacheConfig.searchCacheTTL); console.log(`[缓存存储] 批量搜索结果已缓存: ${cacheKey}`); } catch (cacheError) { console.warn('缓存存储失败:', cacheError.message); }
+        try { await cacheManager.set(cacheKey, result, cacheManager.cacheConfig.searchCacheTTL); } catch (cacheError) { console.warn('缓存存储失败:', maskDeviceKeys(cacheError.message)); }
         return res.json(result);
       }
     }
   } catch (err) {
-    console.error('批量获取日志明细失败:', err);
-    res.status(500).json({ message: req.t('log.listFailed'), error: err.message });
+    console.error('批量获取日志明细失败:', maskDeviceKeys(err.message));
+    res.status(500).json({ message: req.t('log.listFailed'), error: maskDeviceKeys(err.message) });
   }
 };
 
@@ -2293,7 +2153,7 @@ const exportBatchLogEntriesCSV = async (req, res) => {
         }
       });
     } catch (logError) {
-      console.warn('操作日志记录失败（已忽略）:', logError.message);
+      console.warn('操作日志记录失败（已忽略）:', maskDeviceKeys(logError.message));
     }
 
     // 立即返回任务ID
@@ -2303,10 +2163,10 @@ const exportBatchLogEntriesCSV = async (req, res) => {
     });
 
   } catch (err) {
-    console.error('创建CSV导出任务失败:', err);
+    console.error('创建CSV导出任务失败:', maskDeviceKeys(err.message));
     res.status(500).json({
       message: req.t('log.analysis.failed'),
-      error: err.message
+      error: maskDeviceKeys(err.message)
     });
   }
 };
@@ -2357,12 +2217,50 @@ const getExportCsvTaskStatus = async (req, res) => {
       payload.error = job.failedReason || '任务失败';
     }
 
-    return res.json({ success: true, data: payload });
+    return res.json({ success: true, data: redactKeyMetadata(payload) });
   } catch (error) {
-    console.error('查询CSV导出任务状态失败:', error);
-    res.status(500).json({ success: false, message: '查询任务状态失败', error: error.message });
+    console.error('查询CSV导出任务状态失败:', maskDeviceKeys(error.message));
+    res.status(500).json({ success: false, message: '查询任务状态失败', error: maskDeviceKeys(error.message) });
   }
 };
+
+// Both export queues serve one temporary file and use the same cleanup policy.
+function sendExportFile(res, filePath, fileName, contentType) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return res.status(404).json({ message: '结果文件不存在或已过期' });
+  }
+  const tempDir = path.resolve(__dirname, '../../temp');
+  if (!path.resolve(filePath).startsWith(tempDir + path.sep)) {
+    console.warn('导出结果路径不在临时目录内');
+    return res.status(403).json({ message: '非法文件路径' });
+  }
+
+  res.attachment(maskDeviceKeys(path.basename(fileName))).type(contentType);
+  const stream = fs.createReadStream(filePath);
+  const cleanup = () => fs.promises.unlink(filePath).catch(error => {
+    if (error.code !== 'ENOENT') console.warn('清理临时文件失败:', maskDeviceKeys(error.message));
+  });
+  stream.on('error', error => {
+    const reason = maskDeviceKeys(error.message);
+    console.error('文件流传输错误:', reason);
+    if (res.headersSent) res.destroy();
+    else res.status(500).json({ message: '文件传输失败', error: reason });
+    cleanup();
+  });
+  res.on('error', error => {
+    console.error('响应流错误:', maskDeviceKeys(error.message));
+    stream.destroy();
+    cleanup();
+  });
+  res.on('finish', () => setTimeout(cleanup, 1000));
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      stream.destroy();
+      setTimeout(cleanup, 5000);
+    }
+  });
+  stream.pipe(res);
+}
 
 // 下载CSV导出任务结果
 const downloadExportCsvResult = async (req, res) => {
@@ -2388,100 +2286,11 @@ const downloadExportCsvResult = async (req, res) => {
     }
 
     const returnValue = job.returnvalue || {};
-    const csvFilePath = returnValue.csvFilePath;
-
-    if (!csvFilePath || !fs.existsSync(csvFilePath)) {
-      return res.status(404).json({ message: '结果文件不存在或已过期' });
-    }
-
-    // 安全检查：确保文件路径在预期目录内，防止路径遍历攻击
-    const normalizedPath = path.normalize(csvFilePath);
-    const expectedDir = path.normalize(path.resolve(__dirname, '../../temp'));
-    if (!normalizedPath.startsWith(expectedDir)) {
-      console.error(`安全警告: 尝试访问非法路径 ${csvFilePath}`);
-      return res.status(403).json({ message: '非法文件路径' });
-    }
-
-    const csvFileName = returnValue.csvFileName || `batch_log_entries_${taskId}.csv`;
-
-    // 设置响应头
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${csvFileName}"`);
-
-    // 流式传输文件
-    const fileStream = fs.createReadStream(csvFilePath);
-
-    // 处理流错误
-    fileStream.on('error', (err) => {
-      console.error('文件流传输错误:', err);
-      if (!res.headersSent) {
-        res.status(500).json({ message: '文件传输失败', error: err.message });
-      } else {
-        res.destroy();
-      }
-      // 清理临时文件
-      try {
-        if (fs.existsSync(csvFilePath)) {
-          fs.unlinkSync(csvFilePath);
-        }
-      } catch (unlinkErr) {
-        console.warn('清理临时文件失败:', unlinkErr);
-      }
-    });
-
-    // 处理响应错误
-    res.on('error', (err) => {
-      console.error('响应流错误:', err);
-      fileStream.destroy();
-      // 清理临时文件
-      try {
-        if (fs.existsSync(csvFilePath)) {
-          fs.unlinkSync(csvFilePath);
-        }
-      } catch (unlinkErr) {
-        console.warn('清理临时文件失败:', unlinkErr);
-      }
-    });
-
-    // 响应完成后清理临时文件（确保客户端已接收完数据）
-    res.on('finish', () => {
-      // 延迟删除，确保文件流完全关闭
-      setTimeout(() => {
-        try {
-          if (fs.existsSync(csvFilePath)) {
-            fs.unlinkSync(csvFilePath);
-            console.log(`[CSV导出] 已清理临时文件: ${csvFilePath}`);
-          }
-        } catch (unlinkErr) {
-          console.warn('清理临时文件失败:', unlinkErr);
-        }
-      }, 1000); // 延迟1秒删除
-    });
-
-    // 客户端断开连接时清理
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        fileStream.destroy();
-      }
-      // 如果响应未完成，延迟清理（给客户端一些时间重连）
-      if (!res.writableEnded) {
-        setTimeout(() => {
-          try {
-            if (fs.existsSync(csvFilePath)) {
-              fs.unlinkSync(csvFilePath);
-            }
-          } catch (unlinkErr) {
-            console.warn('清理临时文件失败:', unlinkErr);
-          }
-        }, 5000); // 延迟5秒删除
-      }
-    });
-
-    fileStream.pipe(res);
+    return sendExportFile(res, returnValue.csvFilePath, returnValue.csvFileName || `batch_log_entries_${taskId}.csv`, 'text/csv; charset=utf-8');
 
   } catch (error) {
-    console.error('下载CSV导出结果失败:', error);
-    res.status(500).json({ message: '下载失败', error: error.message });
+    console.error('下载CSV导出结果失败:', maskDeviceKeys(error.message));
+    res.status(500).json({ message: '下载失败', error: maskDeviceKeys(error.message) });
   }
 };
 
@@ -2502,10 +2311,7 @@ const downloadLog = async (req, res) => {
     // 单个下载始终按当前语言从 ClickHouse 动态生成，
     // 避免复用历史解密文件导致前缀语言与当前界面不一致。
     const version = Number.isInteger(log.version) ? log.version : 1;
-    const fileContent = await buildDecryptedContentFromClickHouse(log.id, version, {
-      language: req.language || req.headers['accept-language'] || 'zh',
-      deviceId: log.device_id || null
-    });
+    const fileContent = await buildDecryptedContentFromClickHouse(log, version, req.language || req.headers['accept-language'] || 'zh');
 
     if (!fileContent) {
       return res.status(404).json({ message: req.t('log.parse.notFound') });
@@ -2513,12 +2319,12 @@ const downloadLog = async (req, res) => {
 
     // 设置响应头
     res.setHeader('Content-Type', 'text/plain');
-    res.setHeader('Content-Disposition', `attachment; filename="${log.original_name.replace('.medbot', '_decrypted.txt')}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${maskDeviceKeys(log.original_name).replace('.medbot', '_decrypted.txt')}"`);
 
     // 发送文件内容
     res.send(fileContent);
   } catch (err) {
-    res.status(500).json({ message: req.t('log.download.failed'), error: err.message });
+    res.status(500).json({ message: req.t('log.download.failed'), error: maskDeviceKeys(err.message) });
   }
 };
 
@@ -2536,7 +2342,7 @@ const reparseLog = async (req, res) => {
     const job = await logProcessingQueue.add('batch-reparse', { logIds: [log.id], userId: req.user ? req.user.id : null });
     return res.status(202).json({ message: req.t('log.batchReparse.success'), jobId: job.id, logId: log.id });
   } catch (err) {
-    console.error('重新解析失败:', err);
+    console.error('重新解析失败:', maskDeviceKeys(err.message));
     try {
       const { id } = req.params || {};
       if (id) {
@@ -2552,7 +2358,7 @@ const reparseLog = async (req, res) => {
         }
       }
     } catch (_) { }
-    return res.status(500).json({ message: req.t('log.batchReparse.failed'), error: err.message });
+    return res.status(500).json({ message: req.t('log.batchReparse.failed'), error: maskDeviceKeys(err.message) });
   }
 };
 
@@ -2596,10 +2402,10 @@ const batchReparseLogs = async (req, res) => {
           });
         }
       } catch (wsErr) {
-        console.warn('批量预置 parsing 状态推送失败（忽略）:', wsErr.message);
+        console.warn('批量预置 parsing 状态推送失败（忽略）:', maskDeviceKeys(wsErr.message));
       }
     } catch (presetErr) {
-      console.warn('批量重新解析预置 parsing 状态失败（忽略）:', presetErr.message);
+      console.warn('批量重新解析预置 parsing 状态失败（忽略）:', maskDeviceKeys(presetErr.message));
     }
     // 权限由路由中间件控制，这里不再重复校验角色
 
@@ -2627,8 +2433,8 @@ const batchReparseLogs = async (req, res) => {
       logCount: normalizedIds.length
     });
   } catch (err) {
-    console.error('批量重新解析失败:', err);
-    return res.status(500).json({ message: req.t('log.batchReparse.failed'), error: err.message });
+    console.error('批量重新解析失败:', maskDeviceKeys(err.message));
+    return res.status(500).json({ message: req.t('log.batchReparse.failed'), error: maskDeviceKeys(err.message) });
   }
 };
 
@@ -2669,137 +2475,8 @@ const deleteLog = async (req, res) => {
     });
 
   } catch (err) {
-    res.status(500).json({ message: req.t('log.delete.failed'), error: err.message });
+    res.status(500).json({ message: req.t('log.delete.failed'), error: maskDeviceKeys(err.message) });
   }
-};
-
-// 根据密钥自动填充设备编号（优先 device_keys，其次 logs.key_id）
-const autoFillDeviceId = async (req, res) => {
-  try {
-    const { key } = req.query;
-
-    if (!key) {
-      return res.status(400).json({ message: req.t('device.provideKey') });
-    }
-
-    try {
-      const { findDeviceIdByKeyValue } = require('../services/deviceKeyService');
-      const deviceIdFromKeys = await findDeviceIdByKeyValue(key);
-      if (deviceIdFromKeys) {
-        return res.json({ device_id: deviceIdFromKeys });
-      }
-    } catch (_) { }
-
-    const log = await Log.findOne({
-      where: { key_id: key },
-      order: [['original_name', 'DESC']],
-      attributes: ['device_id']
-    });
-
-    if (log && log.device_id) {
-      res.json({ device_id: log.device_id });
-    } else {
-      res.json({ device_id: null });
-    }
-  } catch (err) {
-    res.status(500).json({ message: req.t('log.analysis.failed'), error: err.message });
-  }
-};
-
-// 根据设备编号自动填充密钥（优先当前时刻 device_keys，其次 logs.key_id）
-const autoFillKey = async (req, res) => {
-  try {
-    const { device_id } = req.query;
-
-    if (!device_id) {
-      return res.status(400).json({ message: req.t('device.requiredId') });
-    }
-
-    try {
-      const keyFromTable = await getKeyForDeviceAndDate(device_id, new Date());
-      if (keyFromTable) {
-        return res.json({ key: keyFromTable });
-      }
-    } catch (_) { }
-
-    const log = await Log.findOne({
-      where: { device_id: device_id },
-      order: [['original_name', 'DESC']],
-      attributes: ['key_id']
-    });
-
-    if (log && log.key_id) {
-      res.json({ key: log.key_id });
-    } else {
-      res.json({ key: null });
-    }
-  } catch (err) {
-    res.status(500).json({ message: req.t('log.analysis.failed'), error: err.message });
-  }
-};
-
-// 上传场景：按设备编号回填型号（不走设备管理列表权限）
-// 系列约束：若指定 series_id，设备已绑其它系列则不回填；series_id 为空时按型号字典校验是否属于当前系列
-const autoFillDeviceModel = async (req, res) => {
-  try {
-    const deviceId = String(req.query.device_id || '').trim();
-    if (!deviceId) {
-      return res.status(400).json({ message: req.t('device.requiredId') });
-    }
-
-    const DeviceModelDict = require('../models/device_model_dict');
-    const requestedSeriesId = (() => {
-      const seriesRaw = req.query.series_id;
-      if (seriesRaw === undefined || seriesRaw === null || String(seriesRaw).trim() === '') return null;
-      const seriesId = Number(seriesRaw);
-      if (!Number.isInteger(seriesId) || seriesId <= 0) return NaN;
-      return seriesId;
-    })();
-    if (Number.isNaN(requestedSeriesId)) {
-      return res.status(400).json({ message: 'series_id 必须为正整数' });
-    }
-
-    const device = await Device.findOne({
-      where: { device_id: deviceId },
-      attributes: ['device_model_id', 'series_id'],
-      include: [{
-        model: DeviceModelDict,
-        as: 'DeviceModel',
-        attributes: ['id', 'device_model', 'series_id'],
-        required: false
-      }]
-    });
-
-    const modelName = device?.DeviceModel?.device_model || '';
-    const rawModel = modelName ? String(modelName).trim() : '';
-    if (!rawModel) {
-      return res.json({ device_model: null, series_id: device?.series_id || null });
-    }
-
-    const deviceSeriesId = (() => {
-      const num = Number(device?.DeviceModel?.series_id || device?.series_id);
-      return Number.isInteger(num) && num > 0 ? num : null;
-    })();
-
-    if (requestedSeriesId && deviceSeriesId && deviceSeriesId !== requestedSeriesId) {
-      return res.json({ device_model: null, series_id: deviceSeriesId });
-    }
-
-    return res.json({
-      device_model: rawModel,
-      device_model_id: device?.DeviceModel?.id || device?.device_model_id || null,
-      series_id: deviceSeriesId || requestedSeriesId || null
-    });
-  } catch (err) {
-    return res.status(500).json({ message: req.t('log.analysis.failed'), error: err.message });
-  }
-};
-
-// 验证密钥格式
-const validateKey = (key) => {
-  // 密钥格式：mac地址，例如 00-01-05-77-6a-09
-  const macAddressRegex = /^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$/;
-  return macAddressRegex.test(key);
 };
 
 // 批量删除日志
@@ -2844,7 +2521,7 @@ const batchDeleteLogs = async (req, res) => {
       if (unauthorizedLogs.length > 0) {
         return res.status(403).json({
           message: req.t('log.parse.permissionDenied'),
-          unauthorizedLogs: unauthorizedLogs.map(log => ({ id: log.id, original_name: log.original_name }))
+          unauthorizedLogs: unauthorizedLogs.map(log => ({ id: log.id, original_name: maskDeviceKeys(log.original_name) }))
         });
       }
     }
@@ -2880,10 +2557,10 @@ const batchDeleteLogs = async (req, res) => {
       logCount: numericLogIds.length
     });
   } catch (err) {
-    console.error('批量删除失败:', err);
+    console.error('批量删除失败:', maskDeviceKeys(err.message));
     res.status(500).json({
       message: req.t('log.delete.failed'),
-      error: err.message
+      error: maskDeviceKeys(err.message)
     });
   }
 };
@@ -2931,7 +2608,7 @@ const batchDownloadLogs = async (req, res) => {
       if (unauthorizedLogs.length > 0) {
         return res.status(403).json({
           message: req.t('log.parse.permissionDenied'),
-          unauthorizedLogs: unauthorizedLogs.map(log => ({ id: log.id, original_name: log.original_name }))
+          unauthorizedLogs: unauthorizedLogs.map(log => ({ id: log.id, original_name: maskDeviceKeys(log.original_name) }))
         });
       }
     }
@@ -2941,7 +2618,7 @@ const batchDownloadLogs = async (req, res) => {
     if (unparsedLogs.length > 0) {
       return res.status(400).json({
         message: req.t('log.parse.failed'),
-        unparsedLogs: unparsedLogs.map(log => ({ id: log.id, original_name: log.original_name, status: log.status }))
+        unparsedLogs: unparsedLogs.map(log => ({ id: log.id, original_name: maskDeviceKeys(log.original_name), status: log.status }))
       });
     }
 
@@ -2976,7 +2653,7 @@ const batchDownloadLogs = async (req, res) => {
         }
       });
     } catch (logError) {
-      console.warn('操作日志记录失败（已忽略）:', logError.message);
+      console.warn('操作日志记录失败（已忽略）:', maskDeviceKeys(logError.message));
     }
 
     // 立即返回任务ID
@@ -2987,10 +2664,10 @@ const batchDownloadLogs = async (req, res) => {
     });
 
   } catch (err) {
-    console.error('创建批量下载任务失败:', err);
+    console.error('创建批量下载任务失败:', maskDeviceKeys(err.message));
     res.status(500).json({
       message: req.t('log.download.failed'),
-      error: err.message
+      error: maskDeviceKeys(err.message)
     });
   }
 };
@@ -3035,10 +2712,10 @@ const getBatchDownloadTaskStatus = async (req, res) => {
       payload.error = job.failedReason || '任务失败';
     }
 
-    return res.json({ success: true, data: payload });
+    return res.json({ success: true, data: redactKeyMetadata(payload) });
   } catch (error) {
-    console.error('查询批量下载任务状态失败:', error);
-    res.status(500).json({ success: false, message: '查询任务状态失败', error: error.message });
+    console.error('查询批量下载任务状态失败:', maskDeviceKeys(error.message));
+    res.status(500).json({ success: false, message: '查询任务状态失败', error: maskDeviceKeys(error.message) });
   }
 };
 
@@ -3067,100 +2744,11 @@ const downloadBatchDownloadResult = async (req, res) => {
     }
 
     const returnValue = job.returnvalue || {};
-    const zipFilePath = returnValue.zipFilePath;
-
-    if (!zipFilePath || !fs.existsSync(zipFilePath)) {
-      return res.status(404).json({ message: '结果文件不存在或已过期' });
-    }
-
-    // 安全检查：确保文件路径在预期目录内，防止路径遍历攻击
-    const normalizedPath = path.normalize(zipFilePath);
-    const expectedDir = path.normalize(path.resolve(__dirname, '../../temp'));
-    if (!normalizedPath.startsWith(expectedDir)) {
-      console.error(`安全警告: 尝试访问非法路径 ${zipFilePath}`);
-      return res.status(403).json({ message: '非法文件路径' });
-    }
-
-    const zipFileName = returnValue.zipFileName || `logs_batch_${taskId}.zip`;
-
-    // 设置响应头
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${zipFileName}"`);
-
-    // 流式传输文件
-    const fileStream = fs.createReadStream(zipFilePath);
-
-    // 处理流错误
-    fileStream.on('error', (err) => {
-      console.error('文件流传输错误:', err);
-      if (!res.headersSent) {
-        res.status(500).json({ message: '文件传输失败', error: err.message });
-      } else {
-        res.destroy();
-      }
-      // 清理临时文件
-      try {
-        if (fs.existsSync(zipFilePath)) {
-          fs.unlinkSync(zipFilePath);
-        }
-      } catch (unlinkErr) {
-        console.warn('清理临时文件失败:', unlinkErr);
-      }
-    });
-
-    // 处理响应错误
-    res.on('error', (err) => {
-      console.error('响应流错误:', err);
-      fileStream.destroy();
-      // 清理临时文件
-      try {
-        if (fs.existsSync(zipFilePath)) {
-          fs.unlinkSync(zipFilePath);
-        }
-      } catch (unlinkErr) {
-        console.warn('清理临时文件失败:', unlinkErr);
-      }
-    });
-
-    // 响应完成后清理临时文件（确保客户端已接收完数据）
-    res.on('finish', () => {
-      // 延迟删除，确保文件流完全关闭
-      setTimeout(() => {
-        try {
-          if (fs.existsSync(zipFilePath)) {
-            fs.unlinkSync(zipFilePath);
-            console.log(`[批量下载] 已清理临时文件: ${zipFilePath}`);
-          }
-        } catch (unlinkErr) {
-          console.warn('清理临时文件失败:', unlinkErr);
-        }
-      }, 1000); // 延迟1秒删除
-    });
-
-    // 客户端断开连接时清理
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        fileStream.destroy();
-      }
-      // 如果响应未完成，延迟清理（给客户端一些时间重连）
-      if (!res.writableEnded) {
-        setTimeout(() => {
-          try {
-            if (fs.existsSync(zipFilePath)) {
-              fs.unlinkSync(zipFilePath);
-            }
-          } catch (unlinkErr) {
-            console.warn('清理临时文件失败:', unlinkErr);
-          }
-        }, 5000); // 延迟5秒删除
-      }
-    });
-
-    fileStream.pipe(res);
+    return sendExportFile(res, returnValue.zipFilePath, returnValue.zipFileName || `logs_batch_${taskId}.zip`, 'application/zip');
 
   } catch (error) {
-    console.error('下载批量下载结果失败:', error);
-    res.status(500).json({ message: '下载失败', error: error.message });
+    console.error('下载批量下载结果失败:', maskDeviceKeys(error.message));
+    res.status(500).json({ message: '下载失败', error: maskDeviceKeys(error.message) });
   }
 };
 
@@ -3517,32 +3105,13 @@ const getLogStatistics = async (req, res) => {
     // ---------- 高级搜索表达式 filters：下推到 ClickHouse ----------
     const advancedFilters = parseAdvancedFilterPayload(filters);
     if (advancedFilters) {
-      console.log('[batch-advanced] filters payload:', JSON.stringify(advancedFilters));
-    }
-
-    if (advancedFilters) {
       const advancedWhereSql = buildAdvancedFilterExpression(advancedFilters, params);
-      if (advancedWhereSql) {
-        console.log('[batch-advanced] where sql:', advancedWhereSql);
-      }
       if (advancedWhereSql) {
         conditions.push(advancedWhereSql);
       }
     }
 
     const whereSql = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
-
-    // 过滤掉分类参数，避免日志过长
-    const filteredStatsParams = { ...params };
-    Object.keys(filteredStatsParams).forEach(key => {
-      if (key.startsWith('cat_codes_') || key.startsWith('cat_subsystem_')) {
-        delete filteredStatsParams[key];
-      }
-    });
-    console.log('[统计查询] 使用 ClickHouse 条件:', whereSql);
-    if (Object.keys(filteredStatsParams).length > 0) {
-      console.log('[统计查询] 查询参数 (已过滤分类参数):', filteredStatsParams);
-    }
 
     // ClickHouse 聚合统计：按故障码统计出现次数
     const statsQuery = `
@@ -3587,8 +3156,8 @@ const getLogStatistics = async (req, res) => {
     });
 
   } catch (err) {
-    console.error('获取日志统计失败:', err);
-    res.status(500).json({ message: req.t('log.analysis.failed'), error: err.message });
+    console.error('获取日志统计失败:', maskDeviceKeys(err.message));
+    res.status(500).json({ message: req.t('log.analysis.failed'), error: maskDeviceKeys(err.message) });
   }
 };
 
@@ -3664,14 +3233,13 @@ const executeBatchQuery = async (req, res, logIds, baseWhere, cacheKey, shouldIn
     // 缓存结果
     try {
       await cacheManager.set(cacheKey, result, cacheManager.cacheConfig.searchCacheTTL);
-      console.log(`[缓存存储] 分批查询结果已缓存: ${cacheKey}`);
     } catch (cacheError) {
-      console.warn('缓存存储失败:', cacheError.message);
+      console.warn('缓存存储失败:', maskDeviceKeys(cacheError.message));
     }
 
     return res.json(result);
   } catch (error) {
-    console.error('[分批查询] 执行失败:', error);
+    console.error('[分批查询] 执行失败:', maskDeviceKeys(error.message));
     throw error;
   }
 };
@@ -3737,7 +3305,7 @@ const getVisualizationData = async (req, res) => {
     // 基于允许的日志ID获取当前版本（最新版本）
     const logs = await Log.findAll({
       where: { id: { [Op.in]: allowedLogIds } },
-      attributes: ['id', 'version', 'device_id']
+      attributes: ['id', 'version', 'device_id', 'device_ref_id']
     });
 
     const logVersionPairs = logs.map(l => [
@@ -3754,12 +3322,22 @@ const getVisualizationData = async (req, res) => {
         .map((log) => String(log?.device_id || '').trim())
         .filter(Boolean)
     ));
+    const deviceRefIds = Array.from(new Set(
+      logs
+        .map((log) => Number(log?.device_ref_id))
+        .filter((id) => Number.isInteger(id) && id > 0)
+    ));
 
     let inferredSeriesId = null;
-    if (deviceIds.length > 0) {
+    if (deviceRefIds.length > 0 || deviceIds.length > 0) {
       const deviceRows = await Device.findAll({
-        where: { device_id: { [Op.in]: deviceIds } },
-        attributes: ['device_id', 'series_id']
+        where: {
+          [Op.or]: [
+            ...(deviceRefIds.length ? [{ id: { [Op.in]: deviceRefIds } }] : []),
+            ...(deviceIds.length ? [{ device_id: { [Op.in]: deviceIds } }] : [])
+          ]
+        },
+        attributes: ['id', 'device_id', 'series_id']
       });
       const seriesIds = Array.from(new Set(
         (deviceRows || [])
@@ -3815,14 +3393,7 @@ const getVisualizationData = async (req, res) => {
     // 高级搜索表达式 filters：下推到 ClickHouse（与批量查询保持一致的字段和语义）
     const advancedFilters = parseAdvancedFilterPayload(filters);
     if (advancedFilters) {
-      console.log('[batch-advanced] filters payload:', JSON.stringify(advancedFilters));
-    }
-
-    if (advancedFilters) {
       const advancedWhereSql = buildAdvancedFilterExpression(advancedFilters, params);
-      if (advancedWhereSql) {
-        console.log('[batch-advanced] where sql:', advancedWhereSql);
-      }
       if (advancedWhereSql) {
         conditions.push(advancedWhereSql);
       }
@@ -3916,7 +3487,7 @@ const getVisualizationData = async (req, res) => {
           }
         }
       } catch (error) {
-        console.warn('查询故障码参数含义失败:', error.message);
+        console.warn('查询故障码参数含义失败:', maskDeviceKeys(error.message));
       }
     }
 
@@ -3939,8 +3510,8 @@ const getVisualizationData = async (req, res) => {
     });
 
   } catch (err) {
-    console.error('获取可视化数据失败:', err);
-    res.status(500).json({ message: req.t('log.visualization.getDataFailed'), error: err.message });
+    console.error('获取可视化数据失败:', maskDeviceKeys(err.message));
+    res.status(500).json({ message: req.t('log.visualization.getDataFailed'), error: maskDeviceKeys(err.message) });
   }
 };
 
@@ -3999,7 +3570,7 @@ const cleanupStuckLogs = async (req, res) => {
             await LogEntry.destroy({ where: { log_id: log.id } });
             console.log(`🧹 已清理日志 ${log.id} 的条目数据`);
           } catch (entryError) {
-            console.warn(`⚠️ 清理日志 ${log.id} 条目数据失败:`, entryError.message);
+            console.warn(`⚠️ 清理日志 ${log.id} 条目数据失败:`, maskDeviceKeys(entryError.message));
           }
         }
 
@@ -4015,7 +3586,7 @@ const cleanupStuckLogs = async (req, res) => {
         cleanedCount++;
 
       } catch (error) {
-        console.error(`❌ 清理日志 ${log.id} 失败:`, error.message);
+        console.error(`❌ 清理日志 ${log.id} 失败:`, maskDeviceKeys(error.message));
         failedCount++;
       }
     }
@@ -4027,15 +3598,15 @@ const cleanupStuckLogs = async (req, res) => {
       message: req.t('log.cleanup.cleanupComplete', { cleanedCount, failedCount }),
       cleanedCount,
       failedCount,
-      cleanedLogs
+      cleanedLogs: redactKeyMetadata(cleanedLogs)
     });
 
   } catch (error) {
-    console.error('❌ 清理卡死日志失败:', error);
+    console.error('❌ 清理卡死日志失败:', maskDeviceKeys(error.message));
     res.status(500).json({
       success: false,
       message: req.t('log.cleanup.cleanupFailed'),
-      error: error.message
+      error: maskDeviceKeys(error.message)
     });
   }
 };
@@ -4080,17 +3651,17 @@ const getStuckLogsStats = async (req, res) => {
       success: true,
       data: {
         statusStats: stats,
-        stuckLogs: stuckLogsWithAge,
+        stuckLogs: redactKeyMetadata(stuckLogsWithAge),
         stuckCount: stuckLogs.length
       }
     });
 
   } catch (error) {
-    console.error('❌ 获取卡死日志统计失败:', error);
+    console.error('❌ 获取卡死日志统计失败:', maskDeviceKeys(error.message));
     res.status(500).json({
       success: false,
       message: req.t('log.cleanup.getStatsFailed'),
-      error: error.message
+      error: maskDeviceKeys(error.message)
     });
   }
 };
@@ -4177,13 +3748,13 @@ const getBatchLogEntriesClickhouse = async (req, res) => {
 
     // 当有日志ID时，只查询每个日志当前版本（最新版本），且仅允许已解析的日志（与前端 selectable 一致）
     let logVersionPairs = null;
-    const logDeviceIdByLogId = new Map();
+    let parsedLogs = [];
     if (requestedLogIds && requestedLogIds.length > 0) {
       const logs = await Log.findAll({
         where: { id: requestedLogIds },
-        attributes: ['id', 'version', 'status', 'device_id']
+        attributes: ['id', 'version', 'status', 'device_id', 'device_ref_id']
       });
-      const parsedLogs = logs.filter(l => String(l.status || '').trim() === 'parsed');
+      parsedLogs = logs.filter(l => String(l.status || '').trim() === 'parsed');
       if (parsedLogs.length !== logs.length) {
         return res.status(400).json({ message: '只能加载状态为已解析的日志文件' });
       }
@@ -4192,13 +3763,6 @@ const getBatchLogEntriesClickhouse = async (req, res) => {
         Number(l.id),
         Number(Number.isInteger(l.version) ? l.version : 1)
       ]);
-      parsedLogs.forEach((log) => {
-        const logId = Number(log?.id);
-        const deviceId = String(log?.device_id || '').trim();
-        if (Number.isInteger(logId) && deviceId) {
-          logDeviceIdByLogId.set(logId, deviceId);
-        }
-      });
 
       // 如果没有找到任何日志记录，则直接返回空结果
       if (!logVersionPairs || logVersionPairs.length === 0) {
@@ -4329,14 +3893,7 @@ const getBatchLogEntriesClickhouse = async (req, res) => {
     // ---------- 高级搜索表达式 filters：下推到 ClickHouse ----------
     const advancedFilters = parseAdvancedFilterPayload(filters);
     if (advancedFilters) {
-      console.log('[batch-advanced] filters payload:', JSON.stringify(advancedFilters));
-    }
-
-    if (advancedFilters) {
       const advancedWhereSql = buildAdvancedFilterExpression(advancedFilters, params);
-      if (advancedWhereSql) {
-        console.log('[batch-advanced] where sql:', advancedWhereSql);
-      }
       if (advancedWhereSql) {
         conditions.push(advancedWhereSql);
       }
@@ -4363,18 +3920,6 @@ const getBatchLogEntriesClickhouse = async (req, res) => {
         FROM log_entries
         ${whereSqlForCount}
       `;
-
-    // 过滤掉分类参数，避免日志过长
-    const filteredCountParams = { ...params };
-    Object.keys(filteredCountParams).forEach(key => {
-      if (key.startsWith('cat_codes_') || key.startsWith('cat_subsystem_')) {
-        delete filteredCountParams[key];
-      }
-    });
-    console.log('[ClickHouse] 执行 COUNT 查询 SQL:', countQuery);
-    if (Object.keys(filteredCountParams).length > 0) {
-      console.log('[ClickHouse] COUNT 查询参数 (已过滤分类参数):', filteredCountParams);
-    }
 
     const countResult = await client.query({
       query: countQuery,
@@ -4441,17 +3986,6 @@ const getBatchLogEntriesClickhouse = async (req, res) => {
       LIMIT ${queryLimit} OFFSET ${queryOffset}
     `;
 
-    // 过滤掉分类参数，避免日志过长
-    const filteredParams = { ...params };
-    Object.keys(filteredParams).forEach(key => {
-      if (key.startsWith('cat_codes_') || key.startsWith('cat_subsystem_')) {
-        delete filteredParams[key];
-      }
-    });
-    console.log('[ClickHouse] 执行批量查询 SQL:', baseQuery);
-    if (Object.keys(filteredParams).length > 0) {
-      console.log('[ClickHouse] 查询参数 (已过滤分类参数):', filteredParams);
-    }
     console.log('[ClickHouse] 分页参数 - page:', pageNum, 'limit:', limitNum, 'offset:', queryOffset);
 
     const result = await client.query({
@@ -4464,10 +3998,7 @@ const getBatchLogEntriesClickhouse = async (req, res) => {
     console.log('[ClickHouse] 查询返回行数:', rows.length, '期望:', limitNum, 'offset:', queryOffset);
 
     // ClickHouse 已完成所有过滤，直接使用查询结果作为当前页
-    const pageEntries = await localizeEntriesExplanationPrefixes(rows, {
-      deviceIdByLogId: logDeviceIdByLogId,
-      t: req.t
-    });
+    const pageEntries = await localizeEntriesExplanationPrefixes(rows, parsedLogs, req.t);
 
     const totalPages = total > 0 ? Math.ceil(total / limitNum) : 0;
 
@@ -4495,8 +4026,8 @@ const getBatchLogEntriesClickhouse = async (req, res) => {
       maxTimestamp: shouldIncludeTimeSuggestion ? maxTimestamp : null
     });
   } catch (err) {
-    console.error('批量获取日志明细失败 (ClickHouse):', err);
-    res.status(500).json({ message: req.t('log.listFailed'), error: err.message });
+    console.error('批量获取日志明细失败 (ClickHouse):', maskDeviceKeys(err.message));
+    res.status(500).json({ message: req.t('log.listFailed'), error: maskDeviceKeys(err.message) });
   }
 };
 
@@ -4518,9 +4049,6 @@ module.exports = {
   getLogStatistics,
   downloadLog,
   deleteLog,
-  autoFillDeviceId,
-  autoFillKey,
-  autoFillDeviceModel,
   batchDeleteLogs,
   batchDownloadLogs,
   getBatchDownloadTaskStatus,

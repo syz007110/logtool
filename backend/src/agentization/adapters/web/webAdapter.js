@@ -1,4 +1,5 @@
 const { buildMessageInput } = require('../../types/contracts');
+const { maskDeviceKeys } = require('../../../utils/deviceKeyFormat');
 const { generateUlid, generateUuidV4 } = require('../../../utils/idGenerators');
 const { resolveWebConversationIdForUser } = require('../../session/agentConversationQueryService');
 
@@ -186,7 +187,7 @@ function renderOutbound({ req, res, request, response }) {
 function renderError({ req, res, error }) {
   return res.status(400).json({
     ok: false,
-    message: String(error?.message || error)
+    message: maskDeviceKeys(error?.message || error)
   });
 }
 

@@ -87,11 +87,6 @@
           </el-form-item>
         </el-form>
 
-        <div class="mobile-login-footer">
-          <router-link to="/m/register" class="register-link">
-            {{ $t('login.register') }}
-          </router-link>
-        </div>
       </div>
     </div>
   </div>

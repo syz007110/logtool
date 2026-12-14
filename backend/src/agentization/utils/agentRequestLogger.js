@@ -1,3 +1,5 @@
+const { redactKeyMetadata } = require('../../utils/deviceKeyFormat');
+
 function parseBoolean(value, defaultValue = false) {
   if (value == null) return defaultValue;
   const normalized = String(value).trim().toLowerCase();
@@ -9,19 +11,6 @@ function parseSampleRate(value, fallback = 1) {
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.max(0, Math.min(1, num));
-}
-
-function removeUndefinedDeep(value) {
-  if (Array.isArray(value)) {
-    return value.map(removeUndefinedDeep);
-  }
-  if (!value || typeof value !== 'object') return value;
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (v === undefined) continue;
-    out[k] = removeUndefinedDeep(v);
-  }
-  return out;
 }
 
 function maskIdentifier(value) {
@@ -74,7 +63,7 @@ function normalizeRequestForLog(request) {
     context: request?.context || {},
     rawPayload: request?.rawPayload
   };
-  return removeUndefinedDeep(normalized);
+  return redactKeyMetadata(normalized);
 }
 
 function createAgentRequestLogger(options = {}) {

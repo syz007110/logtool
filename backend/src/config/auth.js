@@ -15,6 +15,7 @@ function getAuthConfig(env = process.env) {
     accessTokenTtl: String(env.ACCESS_TOKEN_TTL || env.JWT_EXPIRES_IN || '15m'),
     refreshTokenTtl: String(env.REFRESH_TOKEN_TTL || '7d'),
     refreshTokenRememberTtl: String(env.REFRESH_TOKEN_REMEMBER_TTL || '30d'),
+    emergencyRefreshTokenTtl: String(env.EMERGENCY_REFRESH_TOKEN_TTL || '2h'),
     refreshCookieName: String(env.REFRESH_COOKIE_NAME || 'rt'),
     csrfCookieName: String(env.CSRF_COOKIE_NAME || 'csrf_token'),
     cookieSecure: booleanEnv(env.AUTH_COOKIE_SECURE, String(env.NODE_ENV || '').toLowerCase() === 'production'),

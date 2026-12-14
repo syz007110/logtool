@@ -14,6 +14,8 @@ const { withTimeout, createRuntimeStepLogger } = require('./runtimeStepUtils');
 const { runTurnLoop } = require('./turnLoop');
 const { fireAndForgetAgentAuditLog } = require('../audit/agentAuditLogger');
 const { mergeAttachmentStatus } = require('../../services/attachmentStatusStateService');
+const { taskAuditContext } = require('../../audit/taskAuditContext');
+const { maskDeviceKeys } = require('../../utils/deviceKeyFormat');
 
 function createDefaultRuntimeDeps() {
   return {
@@ -133,7 +135,7 @@ function createConversationRuntime(options = {}) {
         || 'zh-CN';
 
       const hasAttachments = Array.isArray(request?.message?.attachments) && request.message.attachments.length > 0;
-      if (hasAttachments) {
+      if (hasAttachments && (userPermissions.includes('log:upload') || userPermissions.includes('*'))) {
         lastStep = 'attachment_scan';
         log('attachment_scan:start', { attachmentCount: request.message.attachments.length });
         const scanStartedAt = Date.now();
@@ -148,7 +150,8 @@ function createConversationRuntime(options = {}) {
         );
         const mergedAttachmentStatus = await mergeAttachmentStatus(
           request.context.attachmentStatus,
-          attachmentStatus
+          attachmentStatus,
+          taskAuditContext(request.user?.id, request.requestId)
         );
         log('attachment_scan:done', {
           costMs: Date.now() - scanStartedAt,
@@ -255,7 +258,7 @@ function createConversationRuntime(options = {}) {
           failedRound: true
         });
       } catch (appendError) {
-        console.warn('[agent-debug-md] append failed(on-error):', appendError?.message || appendError);
+        console.warn('[agent-debug-md] append failed(on-error):', maskDeviceKeys(appendError?.message || appendError));
       }
       if (lastStep === 'prepare_context') {
         logError('prepare:failed', err, { costMs: Date.now() - prepareStartedAt, traceId, requestId });
@@ -268,7 +271,7 @@ function createConversationRuntime(options = {}) {
           systemMessage: {
             kind: 'runtime_error',
             title: '处理失败',
-            text: String(err?.message || err || 'Agent 内部异常').trim(),
+            text: maskDeviceKeys(err?.message || err || 'Agent 内部异常').trim(),
             presentation: 'action_card'
           },
           assistantResponse: {
@@ -283,7 +286,7 @@ function createConversationRuntime(options = {}) {
           }
         });
       } catch (persistError) {
-        console.warn('[runtime] persist system message failed:', persistError?.message || persistError);
+        console.warn('[runtime] persist system message failed:', maskDeviceKeys(persistError?.message || persistError));
       }
       fireAndForgetAgentAuditLog({
         request,

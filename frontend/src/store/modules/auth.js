@@ -14,13 +14,14 @@ export default {
     currentUser: () => auth().currentUser,
     currentLanguage: () => auth().currentLanguage,
     hasPermission: () => (permission) => auth().hasPermission(permission),
-    permissions: () => auth().user?.permissions || []
+    permissions: () => auth().user?.authorization.permissions ?? []
   },
   actions: {
     login: (_, credentials) => auth().login(credentials),
     emergencyLogin: (_, credentials) => auth().emergencyLogin(credentials),
     dingtalkLogin: (_, payload) => auth().dingtalkLogin(payload),
     refreshToken: () => auth().refreshToken(),
+    restoreSession: () => auth().restoreSession(),
     refreshMe: () => auth().refreshMe(),
     completeInitialPassword: (_, password) => auth().completeInitialPassword(password),
     logout: () => auth().logout(),

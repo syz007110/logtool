@@ -1,0 +1,26 @@
+name: logtool-snapshot
+
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: logtool
+      MYSQL_USER: logtool
+      MYSQL_PASSWORD: snapshot-only
+      MYSQL_ROOT_PASSWORD: snapshot-only
+    command: ["mysqld", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    ports:
+      - "13306:3306"
+    volumes:
+      - ./data/snapshot-mysql:/var/lib/mysql
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: logtool
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: snapshot-only
+    ports:
+      - "15432:5432"
+    volumes:
+      - ./data/snapshot-postgres:/var/lib/postgresql/data

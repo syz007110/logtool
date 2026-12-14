@@ -4,6 +4,7 @@ import { useAuthStore } from '../stores/auth'
 import router from '../router'
 import i18nInstance from '../i18n'
 import { normalizeApiError, notifyApiError } from '../utils/apiError'
+import { pageOwnsAuthError } from './authFlowPolicy.mjs'
 
 function getCookieValue (name) {
   const escaped = String(name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -78,6 +79,7 @@ api.interceptors.response.use(
   async error => {
     const silent = error.config?._silentError === true
     normalizeApiError(error)
+    if (error.config?._authBootstrap || pageOwnsAuthError(error.config)) return Promise.reject(error)
     // 静默请求仍须对 401 走刷新重试（如 SmartSearch 知识库配图），否则 token 将过期时所有 _silentError 请求直接失败且无刷新
     if (silent && (!error.response || error.response.status !== 401)) {
       return Promise.reject(error)
@@ -137,14 +139,17 @@ api.interceptors.response.use(
 
 // API模块
 const auth = {
-  loginOptions: () => api.get('/auth/login-options'),
-  getCaptcha: () => api.get('/auth/captcha'),
-  login: (credentials) => api.post('/auth/local-login', credentials),
-  emergencyLogin: (credentials) => api.post('/auth/emergency-login', credentials),
-  me: () => api.get('/auth/me'),
-  dingtalkLogin: (authCode, rememberMe = true) => api.post('/auth/dingtalk-login', { authCode, rememberMe }),
+  loginOptions: (config = {}) => api.get('/auth/login-options', config),
+  getCaptcha: (config = {}) => api.get('/auth/captcha', config),
+  login: (credentials, config = {}) => api.post('/auth/local-login', credentials, config),
+  emergencyLogin: (credentials, config = {}) => api.post('/auth/emergency-login', credentials, config),
+  me: (config = {}) => api.get('/auth/me', config),
+  dingtalkLogin: (authCode, rememberMe = true, config = {}) => api.post('/auth/dingtalk-login', { authCode, rememberMe }, config),
+  createDingtalkQrSession: () => api.post('/auth/dingtalk/qr-session', {}, { _authFlow: true }),
+  getDingtalkQrStatus: () => api.get('/auth/dingtalk/qr/status', { _silentError: true, _authFlow: true }),
+  claimDingtalkQrSession: () => api.post('/auth/dingtalk/qr/claim', {}, { _silentError: true, _authFlow: true }),
   completeInitialPassword: (password) => api.post('/auth/complete-initial-password', { password }),
-  refresh: () => api.post('/auth/refresh', {}, { _silentError: true }),
+  refresh: (config = {}) => api.post('/auth/refresh', {}, { _silentError: true, ...config }),
   logout: () => api.post('/auth/logout', {}, { _silentError: true })
 }
 
@@ -234,18 +239,23 @@ const logs = {
   exportBatchEntries: (params) => api.get('/logs/entries/export', { params }),
   getExportCsvTaskStatus: (taskId) => api.get(`/logs/entries/export/${taskId}/status`),
   getActiveTasks: (config = {}) => api.get('/logs/tasks/active', config),
-  autoFillDeviceId: (key) => api.get('/logs/auto-fill/device-id', { params: { key } }),
-  autoFillKey: (deviceId) => api.get('/logs/auto-fill/key', { params: { device_id: deviceId } }),
-  autoFillDeviceModel: (deviceId, params = {}) => api.get('/logs/auto-fill/device-model', {
-    params: { device_id: deviceId, ...params }
+  autoFillDeviceId: (data) => api.post('/logs/auto-fill/device-id', data, { _silentError: true }),
+  autoFillKey: (data) => api.post('/logs/auto-fill/key', data, { _silentError: true }),
+  autoFillDeviceModel: (deviceNumber, seriesId) => api.get('/logs/auto-fill/device-model', {
+    params: { deviceNumber, seriesId }
   }),
   getSearchTemplates: () => api.get('/logs/search-templates'),
   importSearchTemplates: (templates) => api.post('/logs/search-templates/import', { templates }),
   nlToBatchFilters: (payload) => api.post('/logs/entries/batch/nl-to-filters', payload)
 }
 
-const operationLogs = {
-  getList: (params) => api.get('/operation-logs', { params })
+const audit = {
+  getList: (params) => api.get('/audit-logs', { params, _silentError: true }),
+  getEventDefinitions: () => api.get('/audit-event-definitions', { _silentError: true }),
+  exportCsv: (filters) => api.post('/audit-logs/export', { filters, format: 'csv' }, {
+    responseType: 'blob',
+    _silentError: true
+  })
 }
 
 const users = {
@@ -253,11 +263,12 @@ const users = {
   create: (data) => api.post('/users', data),
   update: (id, data) => api.put(`/users/${id}`, data),
   delete: (id) => api.delete(`/users/${id}`),
-  assignRole: (userId, roleId) => api.post('/user-roles/assign', { user_id: userId, role_id: roleId })
+  getRoles: (id) => api.get(`/users/${id}/roles`),
+  replaceRoles: (id, roleIds) => api.put(`/users/${id}/roles`, { roleIds })
 }
 
 const roles = {
-  getList: () => api.get('/roles'),
+  getList: (params) => api.get('/roles', { params }),
   create: (data) => api.post('/roles', data),
   update: (id, data) => api.patch(`/roles/${id}`, data),
   delete: (id) => api.delete(`/roles/${id}`)
@@ -353,22 +364,24 @@ const surgeries = {
 
 const devices = {
   getList: (params) => api.get('/devices', { params }),
+  getNumberSuffixes: () => api.get('/devices/number-suffixes'),
   create: (data) => api.post('/devices', data),
-  update: (id, data) => api.put(`/devices/${id}`, data),
+  updateHospital: (id, hospitalId) => api.patch(`/devices/${id}/hospital`, { hospitalId }),
   delete: (id) => api.delete(`/devices/${id}`),
-  autoFillDeviceId: (key) => api.get('/devices/auto-fill/device-id', { params: { key } }),
-  autoFillKey: (deviceId) => api.get('/devices/auto-fill/key', { params: { device_id: deviceId } }),
+  lookupKey: (key, at) => api.post('/device-key-lookups', { key, at }, { _silentError: true }),
   // 密钥管理
-  getKeys: (deviceId) => api.get(`/devices/${deviceId}/keys`),
+  getKeys: (deviceId, params) => api.get(`/devices/${deviceId}/keys`, { params }),
   createKey: (deviceId, data) => api.post(`/devices/${deviceId}/keys`, data),
-  updateKey: (keyId, data) => api.put(`/devices/keys/${keyId}`, data),
-  deleteKey: (keyId) => api.delete(`/devices/keys/${keyId}`)
+  updateKey: (deviceId, keyId, data) => api.patch(`/devices/${deviceId}/keys/${keyId}`, data),
+  deleteKey: (deviceId, keyId) => api.delete(`/devices/${deviceId}/keys/${keyId}`)
 }
 
 const hospitals = {
+  suggest: (params) => api.get('/hospitals/suggestions', { params, _silentError: true }),
   getList: (params) => api.get('/hospitals', { params }),
-  create: (data) => api.post('/hospitals', data),
-  update: (id, data) => api.put(`/hospitals/${id}`, data),
+  resolveOrCreate: (data) => api.post('/hospitals/resolve-or-create', data),
+  rename: (id, name) => api.patch(`/hospitals/${id}/name`, { name }),
+  setActive: (id, active) => api.patch(`/hospitals/${id}/status`, { active }),
   delete: (id) => api.delete(`/hospitals/${id}`)
 }
 
@@ -381,7 +394,7 @@ const geo = {
 const deviceModels = {
   getList: (params) => api.get('/device-models', { params }),
   create: (data) => api.post('/device-models', data),
-  update: (id, data) => api.put(`/device-models/${id}`, data),
+  setActive: (id, active) => api.patch(`/device-models/${id}/status`, { active }),
   delete: (id) => api.delete(`/device-models/${id}`)
 }
 
@@ -413,7 +426,7 @@ const motionData = {
   batchDownload: (fileIds) => api.post('/motion-data/batch-download', { fileIds, format: 'csv' }),
   getUserTasks: () => api.get('/motion-data/tasks'), // 获取用户所有任务（用于恢复）
   getActiveTasks: (config = {}) => api.get('/motion-data/tasks/active', config),
-  getTaskStatus: (taskId) => api.get(`/motion-data/task/${taskId}`),
+  getTaskStatus: (taskId) => api.get(`/motion-data/task/${taskId}`)
 }
 
 const feedback = {
@@ -524,7 +537,7 @@ export default {
   errorCodes,
   i18nErrorCodes,
   logs,
-  operationLogs,
+  audit,
   users,
   roles,
   permissions,

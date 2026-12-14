@@ -11,8 +11,21 @@ services:
     ports:
       - "3307:3306"
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-utest_user", "-padmin123"]
+      test: ["CMD", "mysql", "-h", "127.0.0.1", "-utest_user", "-padmin123", "logtool_test", "-e", "SELECT 1"]
       interval: 2s
       timeout: 5s
       retries: 30
       start_period: 10s
+  postgres-test:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: surgery_analytics_test
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: test-only
+    ports:
+      - "127.0.0.1:15433:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "surgery_analytics_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 30

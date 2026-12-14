@@ -5,7 +5,7 @@
       "toolName": "device_context_lookup",
       "displayName": "设备解析",
       "enabled": true,
-      "description": "将用户输入的设备编号、设备型号或系列线索解析成标准化设备名片，供故障码、日志、手术数据等后续工具复用，能够查询设备编号、设备密钥、设备型号、设备系列等信息。",
+      "description": "按设备编号、型号、系列或完整密钥查找设备名片。按密钥查找返回查询时点的设备归属，不返回密钥。",
       "descriptionFile": "./descriptions/device_context_lookup.md",
       "parameters": {
         "type": "object",
@@ -46,6 +46,7 @@
             "description": "queryType=decrypt_key 时填写。日志解密密钥，格式为 MAC 地址，例如 00-01-05-a9-40-dc。",
             "pattern": "^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$"
           },
+          "at": { "type": "string", "description": "密钥归属查询时点，省略时使用当前小时；日志使用文件名中的时间。" },
           "strict": {
             "type": "string",
             "enum": [
@@ -83,9 +84,6 @@
         "riskLevel": "low",
         "requiredPermissions": [
           "device:read"
-        ],
-        "permissionBypassChannels": [
-          "dingtalk"
         ],
         "audit": true
       }

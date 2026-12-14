@@ -15,7 +15,55 @@ tags:
     description: 审计记录查询、导出与事件字典查询。
   - name: RBAC
     description: 角色、权限目录与用户授权。
+  - name: Device Master Data
+    description: 设备、系列、型号及医院主数据。
 paths:
+  /device-models:
+    $ref: ./paths/device-models.yaml#/~1device-models
+  /device-models/{id}/status:
+    $ref: ./paths/device-models.yaml#/~1device-models~1{id}~1status
+  /device-models/{id}:
+    $ref: ./paths/device-models.yaml#/~1device-models~1{id}
+  /devices:
+    $ref: ./paths/devices.yaml#/~1devices
+  /devices/number-suffixes:
+    $ref: ./paths/devices.yaml#/~1devices~1number-suffixes
+  /devices/resolve:
+    $ref: ./paths/devices.yaml#/~1devices~1resolve
+  /devices/{id}:
+    $ref: ./paths/devices.yaml#/~1devices~1{id}
+  /devices/{id}/hospital:
+    $ref: ./paths/devices.yaml#/~1devices~1{id}~1hospital
+  /device-key-lookups:
+    $ref: ./paths/device-keys.yaml#/~1device-key-lookups
+  /devices/{id}/keys:
+    $ref: ./paths/device-keys.yaml#/~1devices~1{id}~1keys
+  /devices/{id}/keys/{keyId}:
+    $ref: ./paths/device-keys.yaml#/~1devices~1{id}~1keys~1{keyId}
+  /logs/auto-fill/device-id:
+    $ref: ./paths/device-keys.yaml#/~1logs~1auto-fill~1device-id
+  /logs/auto-fill/key:
+    $ref: ./paths/device-keys.yaml#/~1logs~1auto-fill~1key
+  /logs/auto-fill/device-model:
+    $ref: ./paths/device-keys.yaml#/~1logs~1auto-fill~1device-model
+  /hospitals/resolve-or-create:
+    $ref: ./paths/hospitals.yaml#/~1hospitals~1resolve-or-create
+  /hospitals/suggestions:
+    $ref: ./paths/hospitals.yaml#/~1hospitals~1suggestions
+  /device-series:
+    $ref: ./paths/device-dictionaries.yaml#/~1device-series
+  /geo/countries:
+    $ref: ./paths/device-dictionaries.yaml#/~1geo~1countries
+  /geo/regions:
+    $ref: ./paths/device-dictionaries.yaml#/~1geo~1regions
+  /hospitals:
+    $ref: ./paths/hospitals.yaml#/~1hospitals
+  /hospitals/{id}/name:
+    $ref: ./paths/hospitals.yaml#/~1hospitals~1{id}~1name
+  /hospitals/{id}/status:
+    $ref: ./paths/hospitals.yaml#/~1hospitals~1{id}~1status
+  /hospitals/{id}:
+    $ref: ./paths/hospitals.yaml#/~1hospitals~1{id}
   /auth/login-options:
     $ref: ./paths/auth.yaml#/~1auth~1login-options
   /auth/local-login:
@@ -24,6 +72,16 @@ paths:
     $ref: ./paths/auth.yaml#/~1auth~1emergency-login
   /auth/dingtalk-login:
     $ref: ./paths/auth.yaml#/~1auth~1dingtalk-login
+  /auth/dingtalk/qr-session:
+    $ref: ./paths/auth.yaml#/~1auth~1dingtalk~1qr-session
+  /auth/dingtalk/callback:
+    $ref: ./paths/auth.yaml#/~1auth~1dingtalk~1callback
+  /auth/dingtalk/qr/complete:
+    $ref: ./paths/auth.yaml#/~1auth~1dingtalk~1qr~1complete
+  /auth/dingtalk/qr/status:
+    $ref: ./paths/auth.yaml#/~1auth~1dingtalk~1qr~1status
+  /auth/dingtalk/qr/claim:
+    $ref: ./paths/auth.yaml#/~1auth~1dingtalk~1qr~1claim
   /auth/captcha:
     $ref: ./paths/auth.yaml#/~1auth~1captcha
   /auth/refresh:
@@ -42,6 +100,10 @@ paths:
     $ref: ./paths/rbac.yaml#/~1roles~1{roleId}
   /users/{userId}/roles:
     $ref: ./paths/rbac.yaml#/~1users~1{userId}~1roles
+  /users/{userId}:
+    $ref: ./paths/rbac.yaml#/~1users~1{userId}
+  /users:
+    $ref: ./paths/rbac.yaml#/~1users
   /permissions:
     $ref: ./paths/rbac.yaml#/~1permissions
   /audit-logs:

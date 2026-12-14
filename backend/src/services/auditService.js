@@ -1,34 +1,51 @@
 const { ulid } = require('ulid');
 const AuditLog = require('../models/audit_log');
+const { maskDeviceKeys } = require('../utils/deviceKeyFormat');
 const { ACTOR_TYPES, OUTCOMES, TARGET_POLICIES, TARGET_TYPES, getEventDefinition } = require('../audit/eventDefinitions');
 const { AuditValidationError, assertNonEmptyString, isPlainObject } = require('../audit/validation');
 
 const SCHEMA_VERSION = 1;
 const SENSITIVE_KEYS = new Set([
   'password',
-  'password_hash',
+  'passwordhash',
   'oldpassword',
   'newpassword',
   'token',
-  'access_token',
-  'refresh_token',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'sessiontoken',
+  'csrftoken',
   'authorization',
   'cookie',
   'captcha',
   'captchaanswer',
   'dingtalkauthcode',
   'authorizationcode',
+  'clientsecret',
+  'appsecret',
+  'apikey',
+  'privatekey',
+  'keyvalue',
+  'devicekey',
+  'decryptkey',
+  'keylockhash',
   'mobile',
   'unionid'
 ]);
 
+function normalizeSensitiveKey(key) {
+  return key.replace(/[^a-z0-9]/gi, '').toLowerCase();
+}
+
 function compactString(value, maxLength) {
   if (typeof value !== 'string') return null;
   const normalized = value.trim();
-  return normalized ? normalized.slice(0, maxLength) : null;
+  return normalized ? maskDeviceKeys(normalized).slice(0, maxLength) : null;
 }
 
 function sanitizeSensitiveValues(value, path = 'details', removed = []) {
+  if (typeof value === 'string') return maskDeviceKeys(value);
   if (Array.isArray(value)) {
     return value.map((entry, index) => sanitizeSensitiveValues(entry, `${path}[${index}]`, removed));
   }
@@ -38,7 +55,7 @@ function sanitizeSensitiveValues(value, path = 'details', removed = []) {
   return Object.fromEntries(
     Object.entries(value)
       .filter(([key]) => {
-        const sensitive = SENSITIVE_KEYS.has(key.toLowerCase());
+        const sensitive = SENSITIVE_KEYS.has(normalizeSensitiveKey(key));
         if (sensitive) removed.push(`${path}.${key}`);
         return !sensitive;
       })
@@ -71,15 +88,16 @@ function buildRequest(auditContext, generateEventId) {
   };
 }
 
-function buildTarget(target, definition) {
-  if (definition.targetPolicy === TARGET_POLICIES.NONE) {
+function buildTarget(target, definition, outcome) {
+  const policy = definition.outcomes[outcome].targetPolicy;
+  if (policy === TARGET_POLICIES.NONE) {
     if (target != null) {
       throw new AuditValidationError('target must be null for this event');
     }
     return { target_type: null, target_id: null };
   }
 
-  if (target == null && definition.targetPolicy === TARGET_POLICIES.OPTIONAL) {
+  if (target == null && policy === TARGET_POLICIES.OPTIONAL) {
     return { target_type: null, target_id: null };
   }
 
@@ -94,7 +112,7 @@ function buildTarget(target, definition) {
     throw new AuditValidationError(`target.type is not allowed for this event: ${targetType}`);
   }
 
-  return { target_type: targetType, target_id: targetId };
+  return { target_type: targetType, target_id: maskDeviceKeys(targetId) };
 }
 
 function validateEventInput(input) {
@@ -125,7 +143,7 @@ function createAuditService({ auditLog = AuditLog, generateEventId = ulid, now =
     const removedSensitiveValues = [];
     const sanitizedInputDetails = sanitizeSensitiveValues(input.details, 'details', removedSensitiveValues);
     const sanitizedDetails = definition.validateDetails(sanitizedInputDetails, outcome);
-    const target = buildTarget(input.target, definition);
+    const target = buildTarget(input.target, definition, outcome);
     const actor = buildActor(auditContext);
     const request = buildRequest(auditContext, generateEventId);
 

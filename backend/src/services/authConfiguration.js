@@ -7,7 +7,8 @@ function getAuthConfiguration(env = process.env) {
   return Object.freeze({
     localLoginEnabled: auth.localLoginEnabled,
     dingtalkCorpId: dingtalk.corpId,
-    dingtalkEnabled: Boolean(dingtalk.corpId),
+    dingtalkClientId: dingtalk.appKey,
+    dingtalkEnabled: Boolean(dingtalk.corpId && dingtalk.appKey && dingtalk.appSecret),
     accessTokenTtl: auth.accessTokenTtl,
     refreshTokenTtl: auth.refreshTokenTtl,
     refreshTokenRememberTtl: auth.refreshTokenRememberTtl

@@ -17,7 +17,7 @@ export default {
   },
   setup (props) {
     const displayCode = computed(() => {
-      return String(props.series?.series_code || '').trim().toUpperCase() || '--'
+      return String(props.series?.code || '').trim().toUpperCase() || '--'
     })
 
     const themeClass = computed(() => {

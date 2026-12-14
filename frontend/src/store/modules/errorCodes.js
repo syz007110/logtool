@@ -85,7 +85,7 @@ const actions = {
     } catch (error) {
       throw error
     }
-  },
+  }
 }
 
 const getters = {

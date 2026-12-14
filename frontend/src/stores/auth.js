@@ -1,23 +1,12 @@
 import { defineStore } from 'pinia'
 import api from '../api'
-
-function normalizeUser (user) {
-  if (!user) return null
-  const authorization = user.authorization || { roles: [], isSuperAdmin: false, permissions: [] }
-  return {
-    ...user,
-    authorization,
-    permissions: Array.isArray(authorization.permissions) ? authorization.permissions : [],
-    isSuperAdmin: Boolean(authorization.isSuperAdmin)
-  }
-}
+import { restoreSessionFromCookie } from './restoreSession.mjs'
 
 export const useAuthStore = defineStore('auth', {
   state: () => ({
     // Access token deliberately stays only in memory. Do not add a persistence plugin.
     token: null,
     user: null,
-    persist: false,
     language: localStorage.getItem('language') || 'zh-CN'
   }),
   getters: {
@@ -26,18 +15,20 @@ export const useAuthStore = defineStore('auth', {
     userRole: (state) => state.user?.authorization?.roles?.[0] || null,
     currentUser: (state) => state.user,
     currentLanguage: (state) => state.language,
-    hasPermission: (state) => (permission) => Boolean(state.user?.isSuperAdmin || state.user?.permissions?.includes(permission))
+    hasPermission: (state) => (permission) => {
+      const authorization = state.user?.authorization
+      return Boolean(authorization?.isSuperAdmin || authorization?.permissions.includes(permission))
+    }
   },
   actions: {
-    applyLoginResult (response, rememberMe = false) {
-      this.persist = Boolean(rememberMe)
+    applyLoginResult (response) {
       this.token = response.data.token
-      this.user = normalizeUser(response.data.user)
+      this.user = response.data.user
       return response
     },
-    async login (credentials) { return this.applyLoginResult(await api.auth.login(credentials), credentials?.rememberMe) },
-    async emergencyLogin (credentials) { return this.applyLoginResult(await api.auth.emergencyLogin(credentials), credentials?.rememberMe) },
-    async dingtalkLogin ({ authCode, rememberMe = true }) { return this.applyLoginResult(await api.auth.dingtalkLogin(authCode, rememberMe), rememberMe) },
+    async login (credentials, config = {}) { return this.applyLoginResult(await api.auth.login(credentials, config)) },
+    async emergencyLogin (credentials, config = {}) { return this.applyLoginResult(await api.auth.emergencyLogin(credentials, config)) },
+    async dingtalkLogin ({ authCode, rememberMe = true }, config = {}) { return this.applyLoginResult(await api.auth.dingtalkLogin(authCode, rememberMe, config)) },
     async refreshToken () {
       const response = await api.auth.refresh()
       this.token = response.data.token
@@ -45,8 +36,18 @@ export const useAuthStore = defineStore('auth', {
     },
     async refreshMe () {
       const response = await api.auth.me()
-      this.user = normalizeUser(response.data.user)
+      this.user = response.data.user
       return response
+    },
+    async restoreSession () {
+      if (this.isAuthenticated) return true
+      return restoreSessionFromCookie({
+        refresh: () => api.auth.refresh({ _authBootstrap: true }),
+        loadUser: () => api.auth.me({ _authBootstrap: true }),
+        setToken: (token) => { this.token = token },
+        setUser: (user) => { this.user = user },
+        clear: () => { this.token = null; this.user = null }
+      })
     },
     async completeInitialPassword (password) {
       const response = await api.auth.completeInitialPassword(password)
@@ -58,7 +59,6 @@ export const useAuthStore = defineStore('auth', {
       api.auth.logout().catch(() => {})
       this.token = null
       this.user = null
-      this.persist = false
     },
     setLanguage (language) {
       this.language = language

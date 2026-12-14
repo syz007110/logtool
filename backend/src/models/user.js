@@ -15,6 +15,7 @@ const User = sequelize.define('users', {
   dingtalk_nick: { type: DataTypes.STRING(100), allowNull: true },
   is_active: { type: DataTypes.BOOLEAN, defaultValue: true },
   must_change_password: { type: DataTypes.BOOLEAN, defaultValue: false },
+  auth_session_version: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0 },
   created_at: { type: DataTypes.DATE, defaultValue: DataTypes.NOW }
 }, {
   timestamps: false

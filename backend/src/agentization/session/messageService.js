@@ -1,5 +1,7 @@
 const { postgresqlSequelize } = require('../../config/postgresql');
+const { maskDeviceKeys, redactKeyMetadata, stringifyKeyMetadata } = require('../../utils/deviceKeyFormat');
 const { buildConversationMessageInput, normalizeInboundMessageType } = require('./conversationMessageMapper');
+const { isOrchestratorMessageType } = require('./conversationMessageTypes');
 
 function normalizeMessageId(request) {
   const messageId = String(request?.message?.externalMessageId || '').trim();
@@ -28,6 +30,14 @@ function normalizeUserPayload(request) {
   };
 }
 
+function serializeMessagePayload(input) {
+  const payload = input.payload || {};
+  if (!isOrchestratorMessageType(input.message_type)) return stringifyKeyMetadata(payload);
+  // loadHistory replays these three fields, including the original tool arguments.
+  const { rawMessage, toolCalls, content, ...diagnostics } = payload;
+  return JSON.stringify({ ...redactKeyMetadata(diagnostics), rawMessage, toolCalls, content });
+}
+
 function createMessageService() {
   async function logLockDiagnostics({ idempotencyKey, instanceId, messageId }) {
     try {
@@ -42,7 +52,6 @@ function createMessageService() {
              a.wait_event,
              a.query_start,
              a.xact_start,
-             left(a.query, 500) AS query_text,
              pg_blocking_pids(a.pid) AS blockers
            FROM pg_stat_activity a
            WHERE a.datname = current_database()
@@ -63,7 +72,6 @@ function createMessageService() {
            e.wait_event AS waiting_wait_event,
            e.query_start AS waiting_query_start,
            e.xact_start AS waiting_xact_start,
-           e.query_text AS waiting_query,
            e.blocker_pid,
            b.usename AS blocker_user,
            b.application_name AS blocker_app,
@@ -71,21 +79,20 @@ function createMessageService() {
            b.wait_event_type AS blocker_wait_type,
            b.wait_event AS blocker_wait_event,
            b.query_start AS blocker_query_start,
-           b.xact_start AS blocker_xact_start,
-           left(b.query, 500) AS blocker_query
+            b.xact_start AS blocker_xact_start
          FROM expanded e
          LEFT JOIN pg_stat_activity b ON b.pid = e.blocker_pid
          ORDER BY e.query_start ASC`
       );
-      console.error('[message-save-lock-diagnostics]', {
+      console.error('[message-save-lock-diagnostics]', redactKeyMetadata({
         idempotencyKey: String(idempotencyKey || ''),
         instanceId: Number(instanceId || 0),
         messageId: String(messageId || ''),
         blockers: Array.isArray(rows) ? rows : []
-      });
+      }));
     } catch (diagError) {
       console.error('[message-save-lock-diagnostics-failed]', {
-        message: String(diagError?.message || diagError)
+        message: maskDeviceKeys(diagError?.message || diagError)
       });
     }
   }
@@ -121,8 +128,8 @@ function createMessageService() {
             role: String(input.role || 'system'),
             messageType: String(input.message_type || 'text'),
             content: input.content == null ? null : String(input.content),
-            payload: JSON.stringify(input.payload || {}),
-            rawPayload: JSON.stringify(input.raw_payload || {}),
+            payload: serializeMessagePayload(input),
+            rawPayload: stringifyKeyMetadata(input.raw_payload || {}),
             attachments: JSON.stringify(Array.isArray(input.attachments) ? input.attachments : []),
             idempotencyKey: String(input.idempotency_key || '')
           },

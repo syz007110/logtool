@@ -1024,14 +1024,14 @@ export default {
       try {
         const res = await api.deviceModels.getList({
           page: 1,
-          limit: 1000,
-          series_id: currentSeriesId.value || undefined,
-          includeInactive: 'false'
+          limit: 100,
+          seriesId: currentSeriesId.value || undefined,
+          includeInactive: false
         })
-        uploadDeviceModelOptionsAll.value = (res.data?.models || []).map(item => ({
+        uploadDeviceModelOptionsAll.value = res.data.items.map(item => ({
           id: item.id,
-          device_model: item.device_model,
-          series_id: item.series_id
+          device_model: item.name,
+          series_id: item.seriesId
         }))
         if (
           uploadDialogDeviceModel.value &&
@@ -1073,10 +1073,8 @@ export default {
       const did = String(targetDeviceId || '').trim()
       if (!did || !currentSeriesId.value) return
       try {
-        const res = await api.logs.autoFillDeviceModel(did, {
-          series_id: currentSeriesId.value
-        })
-        applyUploadDeviceModel(res.data?.device_model_id, res.data?.device_model, currentSeriesId.value)
+        const res = await api.logs.autoFillDeviceModel(did, currentSeriesId.value)
+        applyUploadDeviceModel(res.data.deviceModelId, res.data.deviceModel, currentSeriesId.value)
       } catch (error) {
         console.warn('自动填充运行数据设备型号失败:', error?.message || error)
       }

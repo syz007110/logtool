@@ -290,22 +290,6 @@ CREATE TABLE IF NOT EXISTS surgery_export_pending (
       FOREIGN KEY (existing_postgresql_id) REFERENCES surgeries(id) ON DELETE CASCADE
 );
 
--- 手术分析任务元数据（每个连续日志分组对应一个独立任务）
-CREATE TABLE IF NOT EXISTS surgery_analysis_task_meta (
-    id BIGSERIAL PRIMARY KEY,
-    queue_job_id VARCHAR(100) NOT NULL UNIQUE,
-    request_id VARCHAR(100),
-    device_id TEXT NOT NULL,
-    source_log_ids INTEGER[] NOT NULL DEFAULT '{}',
-    display_surgery_id VARCHAR(80),
-    status VARCHAR(32) NOT NULL DEFAULT 'queued',
-    error_message TEXT,
-    created_by INTEGER,
-    started_at TIMESTAMPTZ,
-    completed_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
 -- 术式记录，暂未使用
 CREATE TABLE IF NOT EXISTS procedures (
     id SERIAL PRIMARY KEY,
@@ -331,9 +315,6 @@ CREATE INDEX IF NOT EXISTS idx_surgeries_device_id_ymd ON surgeries(device_id, s
 CREATE INDEX IF NOT EXISTS idx_surgery_versions_surgery_id ON surgery_versions(surgery_id);
 CREATE INDEX IF NOT EXISTS idx_surgery_export_pending_existing_id ON surgery_export_pending(existing_postgresql_id);
 CREATE INDEX IF NOT EXISTS idx_surgery_export_pending_updated_at ON surgery_export_pending(updated_at);
-CREATE INDEX IF NOT EXISTS idx_surgery_analysis_task_meta_device_status ON surgery_analysis_task_meta(device_id, status);
-CREATE INDEX IF NOT EXISTS idx_surgery_analysis_task_meta_request_id ON surgery_analysis_task_meta(request_id);
-CREATE INDEX IF NOT EXISTS idx_surgery_analysis_task_meta_updated_at ON surgery_analysis_task_meta(updated_at DESC);
 -- 生成列的索引（用于优化时间筛选查询）
 CREATE INDEX IF NOT EXISTS idx_surgeries_start_year ON surgeries(start_year) WHERE start_year IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_surgeries_start_year_month ON surgeries(start_year, start_month) WHERE start_year IS NOT NULL AND start_month IS NOT NULL;

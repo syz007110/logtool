@@ -2,6 +2,7 @@ const fs = require('fs');
 const readline = require('readline');
 const dayjs = require('dayjs');
 const { translatePerLine } = require('./decryptUtils');
+const { maskDeviceKeys } = require('./deviceKeyFormat');
 const { renderEntryExplanation, ensureCacheReady } = require('../services/logParsingService');
 const errorCodeCache = require('../services/errorCodeCache');
 const { getClickHouseClient } = require('../config/clickhouse');
@@ -27,7 +28,7 @@ class StreamLogProcessor {
    * @returns {Promise<Object>} 处理结果
    */
   async processLogFile(filePath, key, logId, version, options = {}) {
-    console.log(`🚀 开始流式处理日志文件: ${filePath} (Version: ${version})`);
+    console.log(`🚀 开始流式处理日志文件: ${maskDeviceKeys(filePath)} (Version: ${version})`);
     const startTime = Date.now();
     
     let totalLines = 0;
@@ -72,7 +73,7 @@ class StreamLogProcessor {
           }
         } catch (error) {
           errorLines++;
-          console.warn(`⚠️ 第 ${processedLines} 行处理失败: ${error.message}`);
+          console.warn(`⚠️ 第 ${processedLines} 行处理失败: ${maskDeviceKeys(error.message)}`);
           this.errorCallback(error, processedLines);
         }
 
@@ -121,7 +122,7 @@ class StreamLogProcessor {
       const endTime = Date.now();
       const duration = endTime - startTime;
       
-      console.error(`❌ 流式处理失败，耗时: ${duration}ms，错误:`, error.message);
+      console.error(`❌ 流式处理失败，耗时: ${duration}ms，错误:`, maskDeviceKeys(error.message));
       throw error;
     }
   }
@@ -202,7 +203,7 @@ class StreamLogProcessor {
       };
       
     } catch (error) {
-      console.warn(`处理日志行失败: ${error.message}`);
+      console.warn(`处理日志行失败: ${maskDeviceKeys(error.message)}`);
       return null;
     }
   }
@@ -224,7 +225,7 @@ class StreamLogProcessor {
       // console.log(`✅ 批次插入 ClickHouse 成功: ${batch.length} 条记录`);
       
     } catch (error) {
-      console.error(`❌ 批次插入 ClickHouse 失败: ${error.message}`);
+      console.error(`❌ 批次插入 ClickHouse 失败: ${maskDeviceKeys(error.message)}`);
       throw error;
     }
   }

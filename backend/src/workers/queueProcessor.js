@@ -26,10 +26,13 @@ const { processKbIngestJob } = require('./kbIngestProcessor');
 const { createAgentTaskPersistenceStore } = require('../agentization/taskGateway/stores/agentTaskPersistenceStore');
 const { deliverAgentTaskOutcome } = require('../agentization/delivery/agentTaskDeliveryService');
 const { executeConversationTurn } = require('../agentization/runtime');
+const { createRuntimeStepLogger, withTimeout } = require('../agentization/runtime/runtimeStepUtils');
+const { maskDeviceKeys } = require('../utils/deviceKeyFormat');
 const { projectQueueResultToMessageOutput } = require('../agentization/types/messageOutputProjection');
 const { scanAttachmentsForMessage } = require('../services/attachmentScanService');
 const Log = require('../models/log');
 const SurgeryAnalysisTaskMeta = require('../models/surgeryAnalysisTaskMeta');
+const { deviceReferenceGuard } = require('../services/deviceReferenceGuard');
 const websocketService = require('../services/websocketService');
 const errorCodeCacheSyncService = require('../services/errorCodeCacheSyncService');
 const { logOperation } = require('../utils/operationLogger');
@@ -38,7 +41,7 @@ const { recordAgentAsyncToolTaskResult, handleAsyncToolTaskTimeout } = require('
 
 // 队列消费进程不一定经过 app.js，这里补上故障码缓存跨进程同步订阅。
 errorCodeCacheSyncService.initializeSubscriber().catch((e) => {
-  console.warn('⚠️ 队列进程故障码缓存同步订阅初始化失败:', e.message);
+  console.warn('⚠️ 队列进程故障码缓存同步订阅初始化失败:', maskDeviceKeys(e.message));
 });
 
 // 设置并发处理数量
@@ -68,39 +71,6 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function withTimeout(promise, timeoutMs, label) {
-  const ms = Number(timeoutMs);
-  if (!Number.isFinite(ms) || ms <= 0) return promise;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      setTimeout(() => {
-        const err = new Error(`${label} timeout after ${ms}ms`);
-        err.code = 'STEP_TIMEOUT';
-        reject(err);
-      }, ms);
-    })
-  ]);
-}
-
-function stepLog(jobId, step, extra = {}) {
-  console.log('[conversation-step]', {
-    jobId: String(jobId || ''),
-    step,
-    ...extra
-  });
-}
-
-function stepError(jobId, step, error, extra = {}) {
-  console.error('[conversation-step-error]', {
-    jobId: String(jobId || ''),
-    step,
-    message: String(error?.message || error || ''),
-    code: String(error?.code || ''),
-    ...extra
-  });
-}
-
 function buildInstanceLockKey(instanceId) {
   return `conversation:instance:${String(instanceId)}:lock`;
 }
@@ -119,9 +89,9 @@ async function syncAgentLogUploadTask(job) {
       }
     });
   } catch (error) {
-    console.warn('[agent-log-upload-task] sync failed:', error?.message || error, {
-      taskId,
-      jobId
+    console.warn('[agent-log-upload-task] sync failed:', maskDeviceKeys(error.message), {
+      taskId: maskDeviceKeys(taskId),
+      jobId: maskDeviceKeys(jobId)
     });
   }
 }
@@ -169,26 +139,24 @@ async function syncSurgeryTaskMeta(job, patch = {}) {
   if (!job || !job.id) return;
   const queueJobId = String(job.id);
   try {
-    if (typeof SurgeryAnalysisTaskMeta.ensureTable === 'function') {
-      await SurgeryAnalysisTaskMeta.ensureTable();
-    }
     const defaults = {
       queue_job_id: queueJobId,
       request_id: String(job.data?.requestId || ''),
       device_id: String(job.data?.deviceId || '').trim() || 'unknown',
+      device_ref_id: job.data?.deviceRefId,
       source_log_ids: normalizeLogIdList(job.data?.logIds),
       status: 'queued',
       created_by: Number.isFinite(Number(job.data?.userId)) ? Number(job.data.userId) : null
     };
-    const [row] = await SurgeryAnalysisTaskMeta.findOrCreate({
-      where: { queue_job_id: queueJobId },
-      defaults
-    });
-    if (row) {
-      await row.update(patch);
+    const where = { queue_job_id: queueJobId };
+    let row = await SurgeryAnalysisTaskMeta.findOne({ where });
+    if (!row) {
+      [row] = await deviceReferenceGuard.withPostgresReference(defaults, (data, transaction) =>
+        SurgeryAnalysisTaskMeta.findOrCreate({ where, defaults: data, transaction }));
     }
+    await row.update(patch);
   } catch (error) {
-    console.warn(`[surgery-analysis] sync task meta failed (${queueJobId}):`, error?.message || error);
+    console.warn(`[surgery-analysis] sync task meta failed (${maskDeviceKeys(queueJobId)}):`, maskDeviceKeys(error.message));
   }
 }
 
@@ -201,13 +169,13 @@ async function autoImportSurgeryResults(job, result) {
   if (!surgeries.length) return summary;
 
   try {
-    const imported = await autoImportSurgeries(surgeries, job.data?.userId);
+    const imported = await autoImportSurgeries(surgeries, job.data?.userId, job.data);
     summary.imported = Number(imported?.imported || 0);
     summary.pending = Number(imported?.pending || 0);
     summary.failed = Number(imported?.failed || 0);
   } catch (error) {
     summary.failed = surgeries.length;
-    console.warn(`[surgery-analysis] auto-import failed (job=${job.id}):`, error?.message || error);
+    console.warn(`[surgery-analysis] auto-import failed (job=${maskDeviceKeys(job.id)}):`, maskDeviceKeys(error.message));
   }
 
   return summary;
@@ -235,7 +203,7 @@ const checkStuckJobs = async () => {
     for (const job of stuckJobs) {
       const jobAge = now - job.timestamp;
       if (jobAge > stuckThreshold) {
-        console.warn(`发现卡住的任务 ${job.id}，已运行 ${Math.round(jobAge / 1000)} 秒`);
+        console.warn(`发现卡住的任务 ${maskDeviceKeys(job.id)}，已运行 ${Math.round(jobAge / 1000)} 秒`);
         
         // 如果是日志处理任务，将状态设置为失败
         if (job.name === 'process-log' && job.data.logId) {
@@ -247,7 +215,7 @@ const checkStuckJobs = async () => {
                 { status: 'failed' },
                 { where: { id: job.data.logId } }
               );
-              console.log(`已将卡住的任务 ${job.id} 对应的日志状态设置为失败`);
+              console.log(`已将卡住的任务 ${maskDeviceKeys(job.id)} 对应的日志状态设置为失败`);
               
               // 推送状态变化到 WebSocket
               if (log.device_id) {
@@ -255,17 +223,17 @@ const checkStuckJobs = async () => {
               }
             }
           } catch (error) {
-            console.error(`更新卡住任务状态失败:`, error);
+            console.error('更新卡住任务状态失败:', maskDeviceKeys(error.message));
           }
         }
         
         // 移除卡住的任务
         await job.remove();
-        console.log(`已移除卡住的任务 ${job.id}`);
+        console.log(`已移除卡住的任务 ${maskDeviceKeys(job.id)}`);
       }
     }
   } catch (error) {
-    console.error('检查卡住任务时出错:', error);
+    console.error('检查卡住任务时出错:', maskDeviceKeys(error.message));
   }
 };
 
@@ -276,33 +244,33 @@ setInterval(checkStuckJobs, 5 * 60 * 1000);
 logProcessingQueue.process('process-log', CONCURRENCY, async (job) => {
   // 减少冗余日志，只在开发环境下输出
   if (process.env.NODE_ENV === 'development') {
-    console.log(`[通用队列处理器] 开始处理队列任务: ${job.id}`);
+    console.log(`[通用队列处理器] 开始处理队列任务: ${maskDeviceKeys(job.id)}`);
   }
 
   try {
     const result = await processLogFile(job);
     // 减少冗余日志，只在开发环境下输出
     if (process.env.NODE_ENV === 'development') {
-      console.log(`[通用队列处理器] 队列任务 ${job.id} 处理完成`);
+      console.log(`[通用队列处理器] 队列任务 ${maskDeviceKeys(job.id)} 处理完成`);
     }
     return result;
   } catch (error) {
-    console.error(`[通用队列处理器] 队列任务 ${job.id} 处理失败:`, error);
+    console.error(`[通用队列处理器] 队列任务 ${maskDeviceKeys(job.id)} 处理失败:`, maskDeviceKeys(error.message));
     
     // 如果是文件不存在错误，优雅处理
     if (error.message.includes('文件不存在')) {
-      console.warn(`[通用队列处理器] 文件不存在，任务 ${job.id} 已跳过处理`);
+      console.warn(`[通用队列处理器] 文件不存在，任务 ${maskDeviceKeys(job.id)} 已跳过处理`);
       return; // 不抛出异常，优雅退出
     }
     
     // 如果是 Redis 键丢失错误，尝试清理任务
     if (error.message.includes('Missing key for job')) {
-      console.warn(`[通用队列处理器] 检测到 Redis 键丢失错误，尝试清理任务 ${job.id}`);
+      console.warn(`[通用队列处理器] 检测到 Redis 键丢失错误，尝试清理任务 ${maskDeviceKeys(job.id)}`);
       try {
         await job.remove();
-        console.log(`[通用队列处理器] 已清理损坏的任务 ${job.id}`);
+        console.log(`[通用队列处理器] 已清理损坏的任务 ${maskDeviceKeys(job.id)}`);
       } catch (cleanupError) {
-        console.error(`[通用队列处理器] 清理任务 ${job.id} 失败:`, cleanupError.message);
+        console.error(`[通用队列处理器] 清理任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(cleanupError.message));
       }
     }
     
@@ -314,28 +282,28 @@ logProcessingQueue.process('process-log', CONCURRENCY, async (job) => {
 
 // 注册实时处理队列处理器（用户请求）
 realtimeProcessingQueue.process('process-log', REALTIME_CONCURRENCY, async (job) => {
-  console.log(`[实时队列处理器] 开始处理用户请求任务: ${job.id}`);
+  console.log(`[实时队列处理器] 开始处理用户请求任务: ${maskDeviceKeys(job.id)}`);
   
   try {
     const result = await processLogFile(job);
-    console.log(`[实时队列处理器] 用户请求任务 ${job.id} 处理完成`);
+    console.log(`[实时队列处理器] 用户请求任务 ${maskDeviceKeys(job.id)} 处理完成`);
     return result;
   } catch (error) {
-    console.error(`[实时队列处理器] 用户请求任务 ${job.id} 处理失败:`, error);
+    console.error(`[实时队列处理器] 用户请求任务 ${maskDeviceKeys(job.id)} 处理失败:`, maskDeviceKeys(error.message));
     
     // 实时处理需要更严格的错误处理
     if (error.message.includes('文件不存在')) {
-      console.warn(`[实时队列处理器] 文件不存在，任务 ${job.id} 已跳过处理`);
+      console.warn(`[实时队列处理器] 文件不存在，任务 ${maskDeviceKeys(job.id)} 已跳过处理`);
       return;
     }
     
     if (error.message.includes('Missing key for job')) {
-      console.warn(`[实时队列处理器] 检测到 Redis 键丢失错误，尝试清理任务 ${job.id}`);
+      console.warn(`[实时队列处理器] 检测到 Redis 键丢失错误，尝试清理任务 ${maskDeviceKeys(job.id)}`);
       try {
         await job.remove();
-        console.log(`[实时队列处理器] 已清理损坏的任务 ${job.id}`);
+        console.log(`[实时队列处理器] 已清理损坏的任务 ${maskDeviceKeys(job.id)}`);
       } catch (cleanupError) {
-        console.error(`[实时队列处理器] 清理任务 ${job.id} 失败:`, cleanupError.message);
+        console.error(`[实时队列处理器] 清理任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(cleanupError.message));
       }
     }
     
@@ -347,24 +315,24 @@ realtimeProcessingQueue.process('process-log', REALTIME_CONCURRENCY, async (job)
 
 // 注册历史处理队列处理器（自动上传）
 historicalProcessingQueue.process('process-log', HISTORICAL_CONCURRENCY, async (job) => {
-  console.log(`[历史队列处理器] 开始处理自动上传任务: ${job.id}`);
+  console.log(`[历史队列处理器] 开始处理自动上传任务: ${maskDeviceKeys(job.id)}`);
   
   try {
     const result = await processLogFile(job);
-    console.log(`[历史队列处理器] 自动上传任务 ${job.id} 处理完成`);
+    console.log(`[历史队列处理器] 自动上传任务 ${maskDeviceKeys(job.id)} 处理完成`);
     return result;
   } catch (error) {
-    console.error(`[历史队列处理器] 自动上传任务 ${job.id} 处理失败:`, error);
+    console.error(`[历史队列处理器] 自动上传任务 ${maskDeviceKeys(job.id)} 处理失败:`, maskDeviceKeys(error.message));
     
     // 历史处理可以更宽松的错误处理
     if (error.message.includes('文件不存在')) {
-      console.warn(`[历史队列处理器] 文件不存在，任务 ${job.id} 已跳过处理`);
+      console.warn(`[历史队列处理器] 文件不存在，任务 ${maskDeviceKeys(job.id)} 已跳过处理`);
       return;
     }
     
     // 优雅处理解密失败的情况
     if (error.message.includes('所有') && error.message.includes('行日志解析都失败了')) {
-      console.warn(`[历史队列处理器] 解密失败，任务 ${job.id} 已跳过处理（可能是密钥错误或文件格式问题）`);
+      console.warn(`[历史队列处理器] 解密失败，任务 ${maskDeviceKeys(job.id)} 已跳过处理（可能是密钥错误或文件格式问题）`);
       
       // 尝试更新日志状态为解密失败
       try {
@@ -375,22 +343,22 @@ historicalProcessingQueue.process('process-log', HISTORICAL_CONCURRENCY, async (
             { status: 'decrypt_failed' },
             { where: { id: logId } }
           );
-          console.log(`[历史队列处理器] 已更新日志状态为解密失败: ${logId}`);
+           console.log(`[历史队列处理器] 已更新日志状态为解密失败: ${maskDeviceKeys(logId)}`);
         }
       } catch (updateError) {
-        console.warn(`[历史队列处理器] 更新日志状态失败:`, updateError.message);
+        console.warn('[历史队列处理器] 更新日志状态失败:', maskDeviceKeys(updateError.message));
       }
       
       return; // 优雅退出，不抛出异常
     }
     
     if (error.message.includes('Missing key for job')) {
-      console.warn(`[历史队列处理器] 检测到 Redis 键丢失错误，尝试清理任务 ${job.id}`);
+      console.warn(`[历史队列处理器] 检测到 Redis 键丢失错误，尝试清理任务 ${maskDeviceKeys(job.id)}`);
       try {
         await job.remove();
-        console.log(`[历史队列处理器] 已清理损坏的任务 ${job.id}`);
+        console.log(`[历史队列处理器] 已清理损坏的任务 ${maskDeviceKeys(job.id)}`);
       } catch (cleanupError) {
-        console.error(`[历史队列处理器] 清理任务 ${job.id} 失败:`, cleanupError.message);
+        console.error(`[历史队列处理器] 清理任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(cleanupError.message));
       }
       return; // 优雅退出
     }
@@ -399,7 +367,7 @@ historicalProcessingQueue.process('process-log', HISTORICAL_CONCURRENCY, async (
     if (error.message.includes('No space left on device') || 
         error.message.includes('OS errno 28') ||
         (error.original && error.original.message && error.original.message.includes('No space left on device'))) {
-      console.error(`❌ [历史队列处理器] 磁盘空间不足，任务 ${job.id} 无法处理`);
+      console.error(`❌ [历史队列处理器] 磁盘空间不足，任务 ${maskDeviceKeys(job.id)} 无法处理`);
       console.error(`   请清理系统临时目录和磁盘空间后重试`);
       console.error(`   临时目录: ${process.env.TMP || process.env.TEMP || 'C:\\Windows\\Temp'}`);
       
@@ -412,10 +380,10 @@ historicalProcessingQueue.process('process-log', HISTORICAL_CONCURRENCY, async (
             { status: 'processing_failed' },
             { where: { id: logId } }
           );
-          console.log(`[历史队列处理器] 已更新日志状态为处理失败: ${logId}`);
+           console.log(`[历史队列处理器] 已更新日志状态为处理失败: ${maskDeviceKeys(logId)}`);
         }
       } catch (updateError) {
-        console.warn(`[历史队列处理器] 更新日志状态失败:`, updateError.message);
+        console.warn('[历史队列处理器] 更新日志状态失败:', maskDeviceKeys(updateError.message));
       }
       
       // 延迟重试，等待磁盘空间释放
@@ -424,35 +392,35 @@ historicalProcessingQueue.process('process-log', HISTORICAL_CONCURRENCY, async (
     }
     
     // 其他错误也优雅处理，避免队列阻塞
-    console.warn(`[历史队列处理器] 任务 ${job.id} 处理失败，已跳过: ${error.message}`);
+    console.warn(`[历史队列处理器] 任务 ${maskDeviceKeys(job.id)} 处理失败，已跳过: ${maskDeviceKeys(error.message)}`);
     return;
   }
 });
 
 // 注册单个删除处理器
 logProcessingQueue.process('delete-single', 1, async (job) => {
-  console.log(`开始单个删除任务: ${job.id}`);
+  console.log(`开始单个删除任务: ${maskDeviceKeys(job.id)}`);
   
   try {
     const result = await processSingleDelete(job);
-    console.log(`单个删除任务 ${job.id} 完成`);
+    console.log(`单个删除任务 ${maskDeviceKeys(job.id)} 完成`);
     return result;
   } catch (error) {
-    console.error(`单个删除任务 ${job.id} 失败:`, error);
+    console.error(`单个删除任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(error.message));
     throw error;
   }
 });
 
 // 注册批量重新解析处理器
 logProcessingQueue.process('batch-reparse', 1, async (job) => {
-  console.log(`开始批量重新解析任务: ${job.id}`);
+  console.log(`开始批量重新解析任务: ${maskDeviceKeys(job.id)}`);
   
   try {
     const result = await batchReparseLogs(job);
-    console.log(`批量重新解析任务 ${job.id} 完成`);
+    console.log(`批量重新解析任务 ${maskDeviceKeys(job.id)} 完成`);
     return result;
   } catch (error) {
-    console.error(`批量重新解析任务 ${job.id} 失败:`, error);
+    console.error(`批量重新解析任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(error.message));
     throw error;
   }
 });
@@ -462,32 +430,32 @@ logProcessingQueue.process('reparse-single', CONCURRENCY, async (job) => {
   try {
     return await reparseSingleLog(job);
   } catch (error) {
-    console.error(`单个重新解析任务 ${job.id} 失败:`, error);
+    console.error(`单个重新解析任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(error.message));
     throw error;
   }
 });
 
 // 注册批量删除处理器
 logProcessingQueue.process('batch-delete', 1, async (job) => {
-  console.log(`开始批量删除任务: ${job.id}`);
+  console.log(`开始批量删除任务: ${maskDeviceKeys(job.id)}`);
   
   try {
     const result = await batchDeleteLogs(job);
-    console.log(`批量删除任务 ${job.id} 完成`);
+    console.log(`批量删除任务 ${maskDeviceKeys(job.id)} 完成`);
     return result;
   } catch (error) {
-    console.error(`批量删除任务 ${job.id} 失败:`, error);
+    console.error(`批量删除任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(error.message));
     throw error;
   }
 });
 
 // 注册批量下载处理器
 logProcessingQueue.process('batch-download', 1, async (job) => {
-  console.log(`[批量下载] 开始处理任务: ${job.id}`);
+  console.log(`[批量下载] 开始处理任务: ${maskDeviceKeys(job.id)}`);
   
   try {
     const result = await processLogsBatchDownload(job);
-    console.log(`[批量下载] 任务 ${job.id} 完成`);
+    console.log(`[批量下载] 任务 ${maskDeviceKeys(job.id)} 完成`);
     
     // 更新操作日志状态：success
     try {
@@ -508,12 +476,12 @@ logProcessingQueue.process('batch-download', 1, async (job) => {
         }
       });
     } catch (logError) {
-      console.warn('操作日志更新失败（已忽略）:', logError.message);
+      console.warn('操作日志更新失败（已忽略）:', maskDeviceKeys(logError.message));
     }
     
     return result;
   } catch (error) {
-    console.error(`[批量下载] 任务 ${job.id} 失败:`, error);
+    console.error(`[批量下载] 任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(error.message));
     
     // 更新操作日志状态：failed
     try {
@@ -533,7 +501,7 @@ logProcessingQueue.process('batch-download', 1, async (job) => {
         }
       });
     } catch (logError) {
-      console.warn('操作日志更新失败（已忽略）:', logError.message);
+      console.warn('操作日志更新失败（已忽略）:', maskDeviceKeys(logError.message));
     }
     
     throw error;
@@ -544,11 +512,11 @@ logProcessingQueue.process('batch-download', 1, async (job) => {
 
 // CSV 导出处理逻辑（供旧队列与新导出专用队列复用）
 const handleCsvExportJob = async (job) => {
-  console.log(`[CSV导出] 开始处理任务: ${job.id} (queue=${job.queue.name})`);
+  console.log(`[CSV导出] 开始处理任务: ${maskDeviceKeys(job.id)} (queue=${job.queue.name})`);
 
   try {
     const result = await processExportCsv(job);
-    console.log(`[CSV导出] 任务 ${job.id} 完成 (queue=${job.queue.name})`);
+    console.log(`[CSV导出] 任务 ${maskDeviceKeys(job.id)} 完成 (queue=${job.queue.name})`);
 
     // 更新操作日志状态：success
     try {
@@ -568,12 +536,12 @@ const handleCsvExportJob = async (job) => {
         }
       });
     } catch (logError) {
-      console.warn('操作日志更新失败（已忽略）:', logError.message);
+      console.warn('操作日志更新失败（已忽略）:', maskDeviceKeys(logError.message));
     }
     
     return result;
   } catch (error) {
-    console.error(`[CSV导出] 任务 ${job.id} 失败:`, error);
+    console.error(`[CSV导出] 任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(error.message));
     
     // 更新操作日志状态：failed
     try {
@@ -593,7 +561,7 @@ const handleCsvExportJob = async (job) => {
         }
       });
     } catch (logError) {
-      console.warn('操作日志更新失败（已忽略）:', logError.message);
+      console.warn('操作日志更新失败（已忽略）:', maskDeviceKeys(logError.message));
     }
     
     throw error;
@@ -609,15 +577,15 @@ csvExportQueue.process('export-csv', CSV_EXPORT_CONCURRENCY, handleCsvExportJob)
 surgeryAnalysisQueue.process('analyze-surgeries', SURGERY_CONCURRENCY, async (job) => {
   try {
     if (process.env.NODE_ENV === 'development') {
-      console.log(`[队列处理器] 手术分析任务开始: ${job.id}`);
+      console.log(`[队列处理器] 手术分析任务开始: ${maskDeviceKeys(job.id)}`);
     }
     const result = await processSurgeryAnalysisJob(job);
     if (process.env.NODE_ENV === 'development') {
-      console.log(`[队列处理器] 手术分析任务完成: ${job.id}`);
+      console.log(`[队列处理器] 手术分析任务完成: ${maskDeviceKeys(job.id)}`);
     }
     return result;
   } catch (error) {
-    console.error(`[队列处理器] 手术分析任务 ${job.id} 失败:`, error);
+    console.error(`[队列处理器] 手术分析任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(error.message));
     throw error;
   }
 });
@@ -625,13 +593,13 @@ surgeryAnalysisQueue.process('analyze-surgeries', SURGERY_CONCURRENCY, async (jo
 // 注册MotionData批量上传处理器
 motionDataQueue.process('batch-upload', MOTION_DATA_CONCURRENCY, async (job) => {
   try {
-    console.log(`[MotionData队列处理器] 开始处理批量上传任务: ${job.id}`);
+    console.log(`[MotionData队列处理器] 开始处理批量上传任务: ${maskDeviceKeys(job.id)}`);
     
     // 推送任务状态：active
     try {
       websocketService.pushMotionDataTaskStatus(job.id, 'active', 0, job.data.userId);
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
     
     const result = await processBatchUpload(job);
@@ -640,7 +608,7 @@ motionDataQueue.process('batch-upload', MOTION_DATA_CONCURRENCY, async (job) => 
     try {
       websocketService.pushMotionDataTaskStatus(job.id, 'completed', 100, job.data.userId, result);
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
     
     // 更新操作日志状态：success
@@ -662,19 +630,19 @@ motionDataQueue.process('batch-upload', MOTION_DATA_CONCURRENCY, async (job) => 
         }
       });
     } catch (logError) {
-      console.warn('操作日志更新失败（已忽略）:', logError.message);
+      console.warn('操作日志更新失败（已忽略）:', maskDeviceKeys(logError.message));
     }
     
-    console.log(`[MotionData队列处理器] 批量上传任务 ${job.id} 完成`);
+    console.log(`[MotionData队列处理器] 批量上传任务 ${maskDeviceKeys(job.id)} 完成`);
     return result;
   } catch (error) {
-    console.error(`[MotionData队列处理器] 批量上传任务 ${job.id} 失败:`, error);
+    console.error(`[MotionData队列处理器] 批量上传任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(error.message));
     
     // 推送任务状态：failed
     try {
       websocketService.pushMotionDataTaskStatus(job.id, 'failed', 0, job.data.userId, null, error.message);
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
     
     // 更新操作日志状态：failed
@@ -694,7 +662,7 @@ motionDataQueue.process('batch-upload', MOTION_DATA_CONCURRENCY, async (job) => 
         }
       });
     } catch (logError) {
-      console.warn('操作日志更新失败（已忽略）:', logError.message);
+      console.warn('操作日志更新失败（已忽略）:', maskDeviceKeys(logError.message));
     }
     
     throw error;
@@ -704,13 +672,13 @@ motionDataQueue.process('batch-upload', MOTION_DATA_CONCURRENCY, async (job) => 
 // 注册MotionData批量打包下载处理器
 motionDataQueue.process('batch-download', MOTION_DATA_CONCURRENCY, async (job) => {
   try {
-    console.log(`[MotionData队列处理器] 开始处理批量打包下载任务: ${job.id}`);
+    console.log(`[MotionData队列处理器] 开始处理批量打包下载任务: ${maskDeviceKeys(job.id)}`);
     
     // 推送任务状态：active
     try {
       websocketService.pushMotionDataTaskStatus(job.id, 'active', 0, job.data.userId);
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
     
     const result = await processBatchDownload(job);
@@ -719,7 +687,7 @@ motionDataQueue.process('batch-download', MOTION_DATA_CONCURRENCY, async (job) =
     try {
       websocketService.pushMotionDataTaskStatus(job.id, 'completed', 100, job.data.userId, result);
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
     
     // 更新操作日志状态：success
@@ -744,19 +712,19 @@ motionDataQueue.process('batch-download', MOTION_DATA_CONCURRENCY, async (job) =
         }
       });
     } catch (logError) {
-      console.warn('操作日志更新失败（已忽略）:', logError.message);
+      console.warn('操作日志更新失败（已忽略）:', maskDeviceKeys(logError.message));
     }
     
-    console.log(`[MotionData队列处理器] 批量打包下载任务 ${job.id} 完成`);
+    console.log(`[MotionData队列处理器] 批量打包下载任务 ${maskDeviceKeys(job.id)} 完成`);
     return result;
   } catch (error) {
-    console.error(`[MotionData队列处理器] 批量打包下载任务 ${job.id} 失败:`, error);
+    console.error(`[MotionData队列处理器] 批量打包下载任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(error.message));
     
     // 推送任务状态：failed
     try {
       websocketService.pushMotionDataTaskStatus(job.id, 'failed', 0, job.data.userId, null, error.message);
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
     
     // 更新操作日志状态：failed
@@ -776,7 +744,7 @@ motionDataQueue.process('batch-download', MOTION_DATA_CONCURRENCY, async (job) =
         }
       });
     } catch (logError) {
-      console.warn('操作日志更新失败（已忽略）:', logError.message);
+      console.warn('操作日志更新失败（已忽略）:', maskDeviceKeys(logError.message));
     }
     
     throw error;
@@ -785,12 +753,12 @@ motionDataQueue.process('batch-download', MOTION_DATA_CONCURRENCY, async (job) =
 
 motionDataQueue.process('batch-download-raw', MOTION_DATA_CONCURRENCY, async (job) => {
   try {
-    console.log(`[MotionData队列处理器] 开始处理批量原始文件下载任务: ${job.id}`);
+    console.log(`[MotionData队列处理器] 开始处理批量原始文件下载任务: ${maskDeviceKeys(job.id)}`);
 
     try {
       websocketService.pushMotionDataTaskStatus(job.id, 'active', 0, job.data.userId);
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
 
     const result = await processBatchRawDownload(job);
@@ -798,7 +766,7 @@ motionDataQueue.process('batch-download-raw', MOTION_DATA_CONCURRENCY, async (jo
     try {
       websocketService.pushMotionDataTaskStatus(job.id, 'completed', 100, job.data.userId, result);
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
 
     try {
@@ -822,18 +790,18 @@ motionDataQueue.process('batch-download-raw', MOTION_DATA_CONCURRENCY, async (jo
         }
       });
     } catch (logError) {
-      console.warn('操作日志更新失败（已忽略）:', logError.message);
+      console.warn('操作日志更新失败（已忽略）:', maskDeviceKeys(logError.message));
     }
 
-    console.log(`[MotionData队列处理器] 批量原始文件下载任务 ${job.id} 完成`);
+    console.log(`[MotionData队列处理器] 批量原始文件下载任务 ${maskDeviceKeys(job.id)} 完成`);
     return result;
   } catch (error) {
-    console.error(`[MotionData队列处理器] 批量原始文件下载任务 ${job.id} 失败:`, error);
+    console.error(`[MotionData队列处理器] 批量原始文件下载任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(error.message));
 
     try {
       websocketService.pushMotionDataTaskStatus(job.id, 'failed', 0, job.data.userId, null, error.message);
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
 
     try {
@@ -852,7 +820,7 @@ motionDataQueue.process('batch-download-raw', MOTION_DATA_CONCURRENCY, async (jo
         }
       });
     } catch (logError) {
-      console.warn('操作日志更新失败（已忽略）:', logError.message);
+      console.warn('操作日志更新失败（已忽略）:', maskDeviceKeys(logError.message));
     }
 
     throw error;
@@ -863,15 +831,15 @@ motionDataQueue.process('batch-download-raw', MOTION_DATA_CONCURRENCY, async (jo
 kbIngestQueue.process('ingest-kb', KB_INGEST_CONCURRENCY, async (job) => {
   try {
     if (process.env.NODE_ENV === 'development') {
-      console.log(`[KB队列处理器] 开始处理入库任务: ${job.id}`);
+      console.log(`[KB队列处理器] 开始处理入库任务: ${maskDeviceKeys(job.id)}`);
     }
     const result = await processKbIngestJob(job);
     if (process.env.NODE_ENV === 'development') {
-      console.log(`[KB队列处理器] 入库任务完成: ${job.id}`);
+      console.log(`[KB队列处理器] 入库任务完成: ${maskDeviceKeys(job.id)}`);
     }
     return result;
   } catch (error) {
-    console.error(`[KB队列处理器] 入库任务 ${job.id} 失败:`, error);
+    console.error(`[KB队列处理器] 入库任务 ${maskDeviceKeys(job.id)} 失败:`, maskDeviceKeys(error.message));
     throw error;
   }
 });
@@ -883,7 +851,8 @@ conversationMessageQueue.process('process-conversation', SESSION_QUEUE_CONCURREN
   const routing = job?.data?.routing || {};
   const traceId = String(request?.traceId || '');
   const requestId = String(request?.requestId || '');
-  stepLog(job?.id, 'job:start', { traceId, requestId });
+  const { log: stepLog, error: stepError } = createRuntimeStepLogger(job.id);
+  stepLog('job:start', { traceId, requestId });
 
   const routedInstanceId = Number(routing?.instance?.id || 0);
   const routedTaskId = String(routing?.task?.id || '').trim();
@@ -895,13 +864,13 @@ conversationMessageQueue.process('process-conversation', SESSION_QUEUE_CONCURREN
     try {
       await agentTaskStore.markRunning({ taskId: routedTaskId, request });
     } catch (taskError) {
-      console.warn('[agent-task] markRunning failed:', taskError?.message || taskError);
+      console.warn('[agent-task] markRunning failed:', maskDeviceKeys(taskError.message));
     }
   }
 
   const lockToken = `${String(job?.id || 'job')}:${Date.now()}:${Math.random().toString(16).slice(2, 10)}`;
   let lockKey = null;
-  stepLog(job?.id, 'lock:start', { instanceId: routedInstanceId });
+  stepLog('lock:start', { instanceId: routedInstanceId });
   const lockStartedAt = Date.now();
   try {
     lockKey = await withTimeout(
@@ -909,9 +878,9 @@ conversationMessageQueue.process('process-conversation', SESSION_QUEUE_CONCURREN
       parseInt(process.env.SESSION_LOCK_ACQUIRE_TIMEOUT_MS, 10) || 15000,
       'acquireInstanceLock'
     );
-    stepLog(job?.id, 'lock:done', { costMs: Date.now() - lockStartedAt });
+    stepLog('lock:done', { costMs: Date.now() - lockStartedAt });
   } catch (error) {
-    stepError(job?.id, 'lock:failed', error, { costMs: Date.now() - lockStartedAt, instanceId: routedInstanceId });
+    stepError('lock:failed', error, { costMs: Date.now() - lockStartedAt, instanceId: routedInstanceId });
     throw error;
   }
 
@@ -923,7 +892,7 @@ conversationMessageQueue.process('process-conversation', SESSION_QUEUE_CONCURREN
       jobId: job?.id
     });
 
-    stepLog(job?.id, 'job:done', { costMs: Date.now() - startedAt });
+    stepLog('job:done', { costMs: Date.now() - startedAt });
 
     if (routedTaskId) {
       try {
@@ -942,13 +911,13 @@ conversationMessageQueue.process('process-conversation', SESSION_QUEUE_CONCURREN
           result: projected
         });
       } catch (taskError) {
-        console.warn('[agent-task] markCompleted failed:', taskError?.message || taskError);
+        console.warn('[agent-task] markCompleted failed:', maskDeviceKeys(taskError.message));
       }
     }
 
     return result;
   } catch (error) {
-    stepError(job?.id, 'job:failed', error, {
+    stepError('job:failed', error, {
       traceId,
       requestId,
       totalCostMs: Date.now() - startedAt
@@ -965,7 +934,7 @@ conversationMessageQueue.process('process-conversation', SESSION_QUEUE_CONCURREN
           error
         });
       } catch (taskError) {
-        console.warn('[agent-task] markFailed failed:', taskError?.message || taskError);
+        console.warn('[agent-task] markFailed failed:', maskDeviceKeys(taskError.message));
       }
     }
     throw error;
@@ -974,9 +943,9 @@ conversationMessageQueue.process('process-conversation', SESSION_QUEUE_CONCURREN
       const releaseStartedAt = Date.now();
       try {
         await releaseInstanceLock(lockKey, lockToken);
-        stepLog(job?.id, 'lock:released', { costMs: Date.now() - releaseStartedAt });
+        stepLog('lock:released', { costMs: Date.now() - releaseStartedAt });
       } catch (releaseError) {
-        stepError(job?.id, 'lock:release_failed', releaseError, { costMs: Date.now() - releaseStartedAt });
+        stepError('lock:release_failed', releaseError, { costMs: Date.now() - releaseStartedAt });
       }
     }
   }
@@ -1009,13 +978,13 @@ motionDataQueue.on('progress', (job, progress) => {
     const status = job.opts?.status || 'active';
     websocketService.pushMotionDataTaskStatus(job.id, status, progress, job.data?.userId);
   } catch (wsError) {
-    console.warn('WebSocket 进度推送失败:', wsError.message);
+    console.warn('WebSocket 进度推送失败:', maskDeviceKeys(wsError.message));
   }
 });
 
 // 队列事件监听
 logProcessingQueue.on('waiting', (jobId) => {
-  console.log(`任务 ${jobId} 等待处理`);
+  console.log(`任务 ${maskDeviceKeys(jobId)} 等待处理`);
   logProcessingQueue.getJob(jobId).then((job) => {
     if (!job) return;
     websocketService.pushLogTaskStatus(job.id, 'waiting', 0, { type: job.name || 'log-processing' });
@@ -1023,33 +992,30 @@ logProcessingQueue.on('waiting', (jobId) => {
 });
 
 logProcessingQueue.on('active', (job) => {
-  console.log(`任务 ${job.id} 开始处理`);
+  console.log(`任务 ${maskDeviceKeys(job.id)} 开始处理`);
   websocketService.pushLogTaskStatus(job.id, 'active', 0, { type: job.name || 'log-processing' });
 });
 
-logProcessingQueue.on('completed', (job, result) => {
-  console.log(`任务 ${job.id} 完成，结果:`, result);
+logProcessingQueue.on('completed', (job) => {
+  console.log(`任务 ${maskDeviceKeys(job.id)} 完成`);
   websocketService.pushLogTaskStatus(job.id, 'completed', 100, { type: job.name || 'log-processing' });
 });
 
 logProcessingQueue.on('failed', (job, err) => {
-  console.error(`任务 ${job.id} 失败:`, err.message);
+  const reason = maskDeviceKeys(err?.message || '任务失败');
+  console.error(`任务 ${maskDeviceKeys(job?.id)} 失败:`, reason);
   if (job && job.id) {
-    websocketService.pushLogTaskStatus(job.id, 'failed', 0, { type: job.name || 'log-processing' }, err?.message || '任务失败');
+    websocketService.pushLogTaskStatus(job.id, 'failed', 0, { type: job.name || 'log-processing' }, reason);
   }
 });
 
-logProcessingQueue.on('stalled', (jobId) => {
-  console.warn(`任务 ${jobId} 停滞`);
-});
-
 logProcessingQueue.on('error', (error) => {
-  console.error('队列错误:', error);
+  console.error('队列错误:', maskDeviceKeys(error.message));
 });
 
 // 手术队列事件监听
 surgeryAnalysisQueue.on('waiting', (jobId) => {
-  console.log(`[手术队列] 任务 ${jobId} 等待处理`);
+  console.log(`[手术队列] 任务 ${maskDeviceKeys(jobId)} 等待处理`);
   surgeryAnalysisQueue.getJob(jobId).then((job) => {
     if (!job) return;
     syncSurgeryTaskMeta(job, { status: 'queued', error_message: null });
@@ -1058,7 +1024,7 @@ surgeryAnalysisQueue.on('waiting', (jobId) => {
 });
 
 surgeryAnalysisQueue.on('active', (job) => {
-  console.log(`[手术队列] 任务 ${job.id} 开始处理`);
+  console.log(`[手术队列] 任务 ${maskDeviceKeys(job.id)} 开始处理`);
   syncSurgeryTaskMeta(job, {
     status: 'processing',
     started_at: new Date(),
@@ -1068,7 +1034,7 @@ surgeryAnalysisQueue.on('active', (job) => {
 });
 
 surgeryAnalysisQueue.on('completed', async (job, result) => {
-  console.log(`[手术队列] 任务 ${job.id} 完成`);
+  console.log(`[手术队列] 任务 ${maskDeviceKeys(job.id)} 完成`);
   const failedLogIds = normalizeLogIdList(result?.failedLogIds);
   const importSummary = await autoImportSurgeryResults(job, result);
   const hasImportFailures = Number(importSummary.failed || 0) > 0;
@@ -1090,7 +1056,7 @@ surgeryAnalysisQueue.on('completed', async (job, result) => {
   }
   if (job?.data?.autoImport === true) {
     console.log(
-      `[surgery-analysis] auto-import summary (job=${job.id}): total=${importSummary.total}, imported=${importSummary.imported}, pending=${importSummary.pending}, failed=${importSummary.failed}`
+      `[surgery-analysis] auto-import summary (job=${maskDeviceKeys(job.id)}): total=${importSummary.total}, imported=${importSummary.imported}, pending=${importSummary.pending}, failed=${importSummary.failed}`
     );
   }
   websocketService.pushSurgeryTaskStatus(
@@ -1104,48 +1070,41 @@ surgeryAnalysisQueue.on('completed', async (job, result) => {
 });
 
 surgeryAnalysisQueue.on('failed', (job, err) => {
-  console.error(`[手术队列] 任务 ${job.id} 失败:`, err && err.message);
+  const reason = maskDeviceKeys(err?.message || '任务失败');
+  console.error(`[手术队列] 任务 ${maskDeviceKeys(job?.id)} 失败:`, reason);
   if (job) {
     syncSurgeryTaskMeta(job, {
       status: 'failed',
-      error_message: err?.message || '任务失败',
+      error_message: reason,
       started_at: new Date(job.processedOn || Date.now()),
       completed_at: new Date()
     });
   }
   if (job && job.id) {
-    websocketService.pushSurgeryTaskStatus(job.id, 'failed', 0, { type: job.name || 'surgery-analysis' }, err?.message || '任务失败', job?.data?.deviceId);
+    websocketService.pushSurgeryTaskStatus(job.id, 'failed', 0, { type: job.name || 'surgery-analysis' }, reason, job?.data?.deviceId);
   }
 });
 
 // Register surgery batch delete processor.
 logProcessingQueue.process('batch-delete-surgeries', 1, async (job) => {
-  console.log(`Start surgery batch-delete job: ${job.id}`);
+  console.log(`Start surgery batch-delete job: ${maskDeviceKeys(job.id)}`);
   try {
     const result = await batchDeleteSurgeries(job);
-    console.log(`Surgery batch-delete job ${job.id} completed`);
+    console.log(`Surgery batch-delete job ${maskDeviceKeys(job.id)} completed`);
     return result;
   } catch (error) {
-    console.error(`Surgery batch-delete job ${job.id} failed:`, error);
+    console.error(`Surgery batch-delete job ${maskDeviceKeys(job.id)} failed:`, maskDeviceKeys(error.message));
     throw error;
   }
 });
 
 // MotionData队列事件监听
 motionDataQueue.on('waiting', (jobId) => {
-  console.log(`[MotionData队列] 任务 ${jobId} 等待处理`);
+  console.log(`[MotionData队列] 任务 ${maskDeviceKeys(jobId)} 等待处理`);
 });
 
 motionDataQueue.on('active', (job) => {
-  console.log(`[MotionData队列] 任务 ${job.id} 开始处理`);
-});
-
-motionDataQueue.on('completed', (job, result) => {
-  console.log(`[MotionData队列] 任务 ${job.id} 完成`);
-});
-
-motionDataQueue.on('failed', (job, err) => {
-  console.error(`[MotionData队列] 任务 ${job.id} 失败:`, err && err.message);
+  console.log(`[MotionData队列] 任务 ${maskDeviceKeys(job.id)} 开始处理`);
 });
 
 // 优雅关闭

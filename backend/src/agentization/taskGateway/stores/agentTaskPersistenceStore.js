@@ -2,6 +2,7 @@ const { postgresqlSequelize } = require('../../../config/postgresql');
 const { buildIdempotencyKey } = require('../../session/conversationTurnKeys');
 const { buildTaskIdentity } = require('../agentTaskKeys');
 const { parseRequestSnapshot } = require('../agentTaskSnapshot');
+const { maskDeviceKeys, stringifyKeyMetadata } = require('../../../utils/deviceKeyFormat');
 
 function nowIso() {
   return new Date().toISOString();
@@ -68,10 +69,10 @@ async function appendEvent({
         eventType: String(eventType || '').trim() || 'TASK_EVENT',
         fromStatus: fromStatus ? String(fromStatus) : null,
         toStatus: toStatus ? String(toStatus) : null,
-        reason: reason ? String(reason) : null,
-        traceId: String(traceId || ''),
-        requestId: String(requestId || ''),
-        payload: JSON.stringify(payload || {})
+        reason: reason ? maskDeviceKeys(reason) : null,
+        traceId: maskDeviceKeys(traceId),
+        requestId: maskDeviceKeys(requestId),
+        payload: stringifyKeyMetadata(payload || {})
       },
       transaction
     }
@@ -139,15 +140,15 @@ function createAgentTaskPersistenceStore() {
             taskId,
             canonicalId,
             sourceIdempotencyKey,
-            traceId: String(request?.traceId || ''),
-            requestId: String(request?.requestId || ''),
+            traceId: maskDeviceKeys(request?.traceId),
+            requestId: maskDeviceKeys(request?.requestId),
             channelType: String(request?.channel?.type || ''),
             conversationId: String(request?.channel?.conversationId || ''),
             instanceId: normalizedInstanceId,
             queueJobId,
             threadId: String(request?.channel?.threadId || '').trim() || null,
             userId: String(request?.user?.id || ''),
-            requestSnapshot: JSON.stringify(requestSnapshot)
+            requestSnapshot: stringifyKeyMetadata(requestSnapshot)
           },
           transaction
         }
@@ -283,7 +284,6 @@ function createAgentTaskPersistenceStore() {
         return null;
       }
       const prevStatus = String(task.status || 'queued');
-      const responseSnapshot = response || {};
 
       await postgresqlSequelize.query(
         `UPDATE agent_task
@@ -295,7 +295,7 @@ function createAgentTaskPersistenceStore() {
         {
           replacements: {
             taskId: String(taskId || ''),
-            responseSnapshot: JSON.stringify(responseSnapshot)
+            responseSnapshot: stringifyKeyMetadata(response || {})
           },
           transaction
         }
@@ -310,7 +310,7 @@ function createAgentTaskPersistenceStore() {
           reason,
           traceId: request?.traceId,
           requestId: request?.requestId,
-          payload: { mode: responseSnapshot?.mode || null },
+          payload: { mode: response?.mode || null },
           transaction
         });
       }
@@ -347,7 +347,7 @@ function createAgentTaskPersistenceStore() {
         {
           replacements: {
             taskId: String(taskId || ''),
-            errorSnapshot: JSON.stringify(errorSnapshot)
+            errorSnapshot: stringifyKeyMetadata(errorSnapshot)
           },
           transaction
         }
@@ -412,7 +412,7 @@ function createAgentTaskPersistenceStore() {
       {
         replacements: {
           taskId: String(taskId || ''),
-          requestSnapshot: JSON.stringify(nextSnapshot)
+          requestSnapshot: stringifyKeyMetadata(nextSnapshot)
         },
         transaction
       }

@@ -1,0 +1,94 @@
+/device-series:
+  get:
+    tags: [Device Master Data]
+    operationId: listDeviceSeries
+    description: 返回启用中的设备系列。已登录用户可查询，用于全局系列切换。
+    security: [{ bearerAuth: [] }]
+    responses:
+      '200':
+        description: 设备系列列表
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [id, code, nameZh, nameEn, capabilities]
+                    properties:
+                      id: { type: integer }
+                      code: { type: string }
+                      nameZh: { type: string }
+                      nameEn: { type: string }
+                      capabilities:
+                        type: object
+                        required: [motionParse, surgeryAnalyze]
+                        properties:
+                          motionParse: { type: boolean }
+                          surgeryAnalyze: { type: boolean }
+      '401': { description: 未登录或凭据无效 }
+      '403': { description: 账户状态禁止访问 }
+
+/geo/countries:
+  get:
+    tags: [Device Master Data]
+    operationId: listCountries
+    security: [{ bearerAuth: [] }]
+    x-required-permission: device:read
+    responses:
+      '200':
+        description: 启用国家列表
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items: &geoLabel
+                    type: object
+                    required: [code, name, nameEn]
+                    properties:
+                      code: { type: string }
+                      name: { type: string }
+                      nameEn: { type: [string, 'null'] }
+      '401': { description: 未登录或凭据无效 }
+      '403': { description: 缺少设备读取权限 }
+
+/geo/regions:
+  get:
+    tags: [Device Master Data]
+    operationId: listRegions
+    security: [{ bearerAuth: [] }]
+    x-required-permission: device:read
+    parameters:
+      - name: countryCode
+        in: query
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9]{2,16}$' }
+    responses:
+      '200':
+        description: 启用区域列表。唯一启用的区域为 00 时，usesUndividedRegion 为 true。
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, usesUndividedRegion]
+              properties:
+                items:
+                  type: array
+                  items:
+                    allOf:
+                      - *geoLabel
+                      - type: object
+                        required: [id]
+                        properties:
+                          id: { type: integer }
+                usesUndividedRegion: { type: boolean }
+      '400': { description: 国家编码缺失或格式不合法 }
+      '401': { description: 未登录或凭据无效 }
+      '403': { description: 缺少设备读取权限 }

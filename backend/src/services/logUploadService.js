@@ -3,12 +3,11 @@ const path = require('path');
 
 const Log = require('../models/log');
 const Device = require('../models/device');
-const queueManager = require('./queueManager');
 const { getKeyForDeviceAndDate } = require('./deviceKeyService');
 const { extractTimeFromFileName } = require('../utils/logTimeExtractor');
 const { ensureDeviceModelAndSeries, parseSeriesId } = require('../utils/deviceSeriesBinding');
 const { validateDeviceId } = require('../utils/deviceIdExtractor');
-const { validateKey } = require('./agentLogUploadHelper');
+const { normalizeMacAddress, validateMacAddress } = require('../utils/deviceKeyFormat');
 
 const DEFAULT_DEVICE_ID = '0000-00';
 
@@ -33,23 +32,29 @@ function normalizeNullableInt(value) {
   return Number.isInteger(num) && num > 0 ? num : NaN;
 }
 
-async function resolveDeviceBindingByDeviceId(deviceId) {
+async function resolveDeviceBindingByDeviceId(deviceId, seriesId = null, deviceRefId = null) {
   const normalizedDeviceId = normalizeDeviceId(deviceId);
   if (!normalizedDeviceId || normalizedDeviceId === DEFAULT_DEVICE_ID) {
     return {
       deviceId: normalizedDeviceId,
+      deviceRefId: null,
       deviceModelId: null,
       seriesId: null
     };
   }
 
-  const device = await Device.findOne({
-    where: { device_id: normalizedDeviceId },
-    attributes: ['device_id', 'device_model_id', 'series_id']
+  const series = parseSeriesId(seriesId);
+  const matches = await Device.findAll({
+    where: { device_id: normalizedDeviceId, ...(series ? { series_id: series } : {}), ...(deviceRefId ? { id: deviceRefId } : {}) },
+    attributes: ['id', 'device_id', 'device_model_id', 'series_id'], limit: 2
   });
+  if (matches.length > 1) throw createUploadError('DEVICE_AMBIGUOUS', '设备编号跨系列重复，请指定系列', 409);
+  const device = matches[0];
+  if (deviceRefId && !device) throw createUploadError('DEVICE_NOT_FOUND', '设备不存在或系列不匹配', 404);
 
   return {
     deviceId: normalizedDeviceId,
+    deviceRefId: Number.isInteger(Number(device?.id)) ? Number(device.id) : null,
     deviceModelId: Number.isInteger(Number(device?.device_model_id)) ? Number(device.device_model_id) : null,
     seriesId: parseSeriesId(device?.series_id)
   };
@@ -77,7 +82,7 @@ async function resolveCommand(command = {}) {
     : (normalizedSource === 'agent-upload' ? 'agent-upload' : 'user-upload');
 
   const stat = await fs.promises.stat(sourceFilePath);
-  const binding = await resolveDeviceBindingByDeviceId(deviceId);
+  const binding = await resolveDeviceBindingByDeviceId(deviceId, command.seriesId, command.deviceRefId);
   const deviceModelId = normalizeNullableInt(command.deviceModelId ?? binding.deviceModelId);
   const seriesId = normalizeNullableInt(command.seriesId ?? binding.seriesId);
 
@@ -89,29 +94,29 @@ async function resolveCommand(command = {}) {
   }
 
   const requireBinding = !(source === 'auto-upload' && (deviceModelId === null || seriesId === null));
-  await ensureDeviceModelAndSeries({
+  const ensured = await ensureDeviceModelAndSeries({
     deviceId,
+    deviceRefId: binding.deviceRefId,
     deviceModelId,
     seriesId,
     required: requireBinding
   });
+  const deviceRefId = ensured.device?.id ?? binding.deviceRefId;
 
-  const explicitLogTime = command.logTime ? new Date(command.logTime) : null;
-  const parsedLogTime = explicitLogTime && !Number.isNaN(explicitLogTime.getTime())
-    ? explicitLogTime
-    : (extractTimeFromFileName(originalName) || new Date());
-  const dbKey = deviceId !== DEFAULT_DEVICE_ID
-    ? await getKeyForDeviceAndDate(deviceId, parsedLogTime)
+  const parsedLogTime = extractTimeFromFileName(originalName);
+  const dbKey = parsedLogTime && deviceId !== DEFAULT_DEVICE_ID
+    ? await getKeyForDeviceAndDate(deviceId, parsedLogTime, deviceRefId)
     : null;
-  const userKey = normalizeName(command.decryptKey) || null;
+  const manualKey = normalizeName(command.decryptKey);
+  const userKey = normalizeMacAddress(manualKey) || null;
 
-  if (!dbKey && !userKey) {
+  if (!dbKey && !manualKey) {
     throw createUploadError('KEY_NOT_FOUND', '未找到设备对应密钥，且未提供手动密钥');
   }
-  if (userKey && !validateKey(userKey)) {
+  if (manualKey && !userKey) {
     throw createUploadError('INVALID_DECRYPT_KEY', '手动密钥格式不正确');
   }
-  if (dbKey && !validateKey(dbKey)) {
+  if (dbKey && !validateMacAddress(dbKey)) {
     throw createUploadError('INVALID_DECRYPT_KEY', '数据库密钥格式不正确');
   }
 
@@ -121,6 +126,7 @@ async function resolveCommand(command = {}) {
     stagedFilename: path.basename(sourceFilePath),
     size: stat.size,
     deviceId,
+    deviceRefId,
     deviceModelId: deviceModelId == null ? null : Number(deviceModelId),
     seriesId: seriesId == null ? null : Number(seriesId),
     source,
@@ -144,12 +150,14 @@ async function upsertLogRecord({
   stagedFilename,
   size,
   deviceId,
+  deviceRefId,
   decryptKey,
   uploaderId
 }) {
   let log = await Log.findOne({
     where: {
       device_id: deviceId || null,
+      device_ref_id: deviceRefId || null,
       original_name: originalName
     }
   });
@@ -163,6 +171,7 @@ async function upsertLogRecord({
       upload_time: new Date(),
       uploader_id: uploaderId,
       device_id: deviceId || null,
+      device_ref_id: deviceRefId || null,
       key_id: decryptKey || null,
       version: currentVersion + 1
     });
@@ -177,13 +186,14 @@ async function upsertLogRecord({
     upload_time: new Date(),
     uploader_id: uploaderId,
     device_id: deviceId || null,
+    device_ref_id: deviceRefId || null,
     key_id: decryptKey || null
   });
 }
 
-async function enqueueLogProcessing(resolved, logId) {
+async function enqueueLogProcessing(resolved, logId, queues) {
   const queueSource = resolved.source === 'auto-upload' ? 'auto-upload' : 'user-upload';
-  const queue = queueManager.getQueueBySource(queueSource);
+  const queue = queues.getQueueBySource(queueSource);
   const priority = resolved.source === 'auto-upload' ? 1 : 10;
 
   return queue.add('process-log', {
@@ -193,10 +203,12 @@ async function enqueueLogProcessing(resolved, logId) {
     dbKey: resolved.dbKey || null,
     userKey: resolved.userKey || null,
     useKeyCascade: true,
-    logTimeIso: resolved.logTime.toISOString(),
+    logTimeIso: resolved.logTime?.toISOString() ?? null,
     deviceId: resolved.deviceId || null,
+    deviceRefId: resolved.deviceRefId || null,
     uploaderId: resolved.uploaderId,
     logId,
+    requestId: resolved.requestId,
     source: resolved.source,
     clientId: resolved.clientId,
     attachmentAssetId: resolved.attachmentAssetId || null,
@@ -214,17 +226,18 @@ async function enqueueLogProcessing(resolved, logId) {
   });
 }
 
-async function createLogUploadJob(command = {}) {
+async function createLogUploadJob(command = {}, queues = require('./queueManager')) {
   const resolved = await resolveCommand(command);
   const logRecord = await upsertLogRecord({
     originalName: resolved.originalName,
     stagedFilename: resolved.stagedFilename,
     size: resolved.size,
     deviceId: resolved.deviceId,
+    deviceRefId: resolved.deviceRefId,
     decryptKey: resolved.decryptKey,
     uploaderId: resolved.uploaderId
   });
-  const job = await enqueueLogProcessing(resolved, logRecord.id);
+  const job = await enqueueLogProcessing(resolved, logRecord.id, queues);
 
   return {
     logId: Number(logRecord.id),
@@ -234,7 +247,7 @@ async function createLogUploadJob(command = {}) {
     source: resolved.source,
     status: 'queued',
     usedDecryptKeySource: resolved.usedDecryptKeySource,
-    resolvedLogTime: resolved.logTime.toISOString(),
+    resolvedLogTime: resolved.logTime?.toISOString() ?? null,
     logRecord
   };
 }

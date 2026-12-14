@@ -1,3 +1,5 @@
+const { redactKeyMetadata } = require('../../utils/deviceKeyFormat');
+
 function withTimeout(promise, timeoutMs, label) {
   const ms = Number(timeoutMs);
   if (!Number.isFinite(ms) || ms <= 0) return promise;
@@ -17,21 +19,21 @@ function createRuntimeStepLogger(jobId) {
   const normalizedJobId = String(jobId || '');
 
   function log(step, extra = {}) {
-    console.log('[conversation-step]', {
+    console.log('[conversation-step]', redactKeyMetadata({
       jobId: normalizedJobId,
       step,
       ...extra
-    });
+    }));
   }
 
   function error(step, err, extra = {}) {
-    console.error('[conversation-step-error]', {
+    console.error('[conversation-step-error]', redactKeyMetadata({
       jobId: normalizedJobId,
       step,
       message: String(err?.message || err || ''),
       code: String(err?.code || ''),
       ...extra
-    });
+    }));
   }
 
   return { log, error };

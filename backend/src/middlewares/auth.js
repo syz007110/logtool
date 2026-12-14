@@ -59,7 +59,7 @@ module.exports = async function (req, res, next) {
     const jwtSecret = getAuthConfig().jwtSecret;
     if (!jwtSecret) throw new Error('JWT_SECRET is required');
     const decoded = jwt.verify(token, jwtSecret);
-    const user = await authenticationService.getAuthenticatedUser(decoded.id);
+    const user = await authenticationService.getAuthenticatedUser(decoded.id, { tokenVersion: decoded.sessionVersion === undefined ? 0 : decoded.sessionVersion });
     const allowedWhilePasswordChangeRequired = [
       '/api/auth/complete-initial-password',
       '/api/auth/me'

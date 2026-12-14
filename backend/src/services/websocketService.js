@@ -1,6 +1,7 @@
 const WebSocket = require('ws');
 const { EventEmitter } = require('events');
 const redis = require('redis');
+const { maskDeviceKeys, stringifyKeyMetadata } = require('../utils/deviceKeyFormat');
 
 class WebSocketService extends EventEmitter {
   constructor() {
@@ -34,10 +35,10 @@ class WebSocketService extends EventEmitter {
       if (this.pubClient && this.pubClient.isOpen) return;
       const clientOpts = this.getRedisClientOptions();
       this.pubClient = redis.createClient(clientOpts);
-      this.pubClient.on('error', (e) => console.error('Redis PUB 错误:', e.message));
+      this.pubClient.on('error', (e) => console.error('Redis PUB 错误:', maskDeviceKeys(e.message)));
       await this.pubClient.connect();
     } catch (e) {
-      console.error('初始化 Redis 发布者失败（将本地广播降级）:', e.message);
+      console.error('初始化 Redis 发布者失败（将本地广播降级）:', maskDeviceKeys(e.message));
     }
   }
 
@@ -51,13 +52,11 @@ class WebSocketService extends EventEmitter {
     
     this.wss.on('connection', (ws, req) => {
       console.log('🔌 收到新的 WebSocket 连接请求');
-      console.log('🔌 请求头:', req.headers);
-      console.log('🔌 请求URL:', req.url);
       this.handleConnection(ws, req);
     });
 
     this.wss.on('error', (error) => {
-      console.error('🔌 WebSocket 服务器错误:', error);
+      console.error('🔌 WebSocket 服务器错误:', maskDeviceKeys(error.message));
     });
 
     console.log('🔌 WebSocket 服务器已启动');
@@ -76,7 +75,7 @@ class WebSocketService extends EventEmitter {
 
       // 订阅客户端（仅在有 wss 的进程中）
       this.subClient = redis.createClient(clientOpts);
-      this.subClient.on('error', (e) => console.error('Redis SUB 错误:', e.message));
+      this.subClient.on('error', (e) => console.error('Redis SUB 错误:', maskDeviceKeys(e.message)));
       await this.subClient.connect();
 
       // 订阅三个频道
@@ -96,7 +95,7 @@ class WebSocketService extends EventEmitter {
           // 使用统一广播逻辑
           this.broadcastLogStatusChange(data);
         } catch (e) {
-          console.error('订阅处理失败(LOG_CH):', e.message);
+          console.error('订阅处理失败(LOG_CH):', e.name);
         }
       });
 
@@ -106,7 +105,7 @@ class WebSocketService extends EventEmitter {
           if (!data || !data.deviceId || !Array.isArray(data.changes)) return;
           this.broadcastBatchStatusChange(data);
         } catch (e) {
-          console.error('订阅处理失败(BATCH_CH):', e.message);
+          console.error('订阅处理失败(BATCH_CH):', e.name);
         }
       });
 
@@ -116,7 +115,7 @@ class WebSocketService extends EventEmitter {
           if (!data || !data.taskId) return;
           this.broadcastMotionDataTaskStatus(data);
         } catch (e) {
-          console.error('订阅处理失败(MOTION_DATA_CH):', e.message);
+          console.error('订阅处理失败(MOTION_DATA_CH):', e.name);
         }
       });
 
@@ -126,7 +125,7 @@ class WebSocketService extends EventEmitter {
           if (!data || !data.taskId) return;
           this.broadcastLogTaskStatus(data);
         } catch (e) {
-          console.error('订阅处理失败(LOG_TASK_CH):', e.message);
+          console.error('订阅处理失败(LOG_TASK_CH):', e.name);
         }
       });
 
@@ -136,7 +135,7 @@ class WebSocketService extends EventEmitter {
           if (!data || !data.taskId) return;
           this.broadcastSurgeryTaskStatus(data);
         } catch (e) {
-          console.error('订阅处理失败(SURGERY_TASK_CH):', e.message);
+          console.error('订阅处理失败(SURGERY_TASK_CH):', e.name);
         }
       });
 
@@ -146,7 +145,7 @@ class WebSocketService extends EventEmitter {
           if (!data || !data.taskId) return;
           this.broadcastAgentTaskStatus(data);
         } catch (e) {
-          console.error('订阅处理失败(AGENT_TASK_CH):', e.message);
+          console.error('订阅处理失败(AGENT_TASK_CH):', e.name);
         }
       });
 
@@ -156,14 +155,14 @@ class WebSocketService extends EventEmitter {
           if (!data || !data.instanceId || !Array.isArray(data.messages)) return;
           this.broadcastConversationMessageDelta(data);
         } catch (e) {
-          console.error('订阅处理失败(CONVERSATION_DELTA_CH):', e.message);
+          console.error('订阅处理失败(CONVERSATION_DELTA_CH):', e.name);
         }
       });
 
       this.subscribed = true;
       console.log('🔔 WebSocket 跨进程订阅已就绪 (Redis Pub/Sub)');
     } catch (err) {
-      console.error('初始化 Redis Pub/Sub 失败:', err.message);
+      console.error('初始化 Redis Pub/Sub 失败:', maskDeviceKeys(err.message));
       // 降级：仍允许本进程内推送（仅当有本地订阅者时生效）
     }
   }
@@ -188,7 +187,7 @@ class WebSocketService extends EventEmitter {
         const message = JSON.parse(data);
         this.handleMessage(clientId, message);
       } catch (error) {
-        console.error('WebSocket 消息解析错误:', error);
+        console.error('WebSocket 消息解析错误:', error.name);
       }
     });
 
@@ -199,7 +198,7 @@ class WebSocketService extends EventEmitter {
 
     // 处理错误
     ws.on('error', (error) => {
-      console.error(`WebSocket 连接错误 (${clientId}):`, error);
+      console.error(`WebSocket 连接错误 (${clientId}):`, maskDeviceKeys(error.message));
       this.handleDisconnection(clientId);
     });
   }
@@ -217,7 +216,7 @@ class WebSocketService extends EventEmitter {
         this.sendToClient(clientId, { type: 'pong', timestamp: Date.now() });
         break;
       default:
-        console.log(`未知消息类型: ${message.type}`);
+        console.log(`未知消息类型: ${maskDeviceKeys(message.type)}`);
     }
   }
 
@@ -228,7 +227,7 @@ class WebSocketService extends EventEmitter {
     }
     
     this.deviceSubscriptions.get(deviceId).add(clientId);
-    console.log(`📡 客户端 ${clientId} 订阅设备 ${deviceId} 状态更新`);
+    console.log(`📡 客户端 ${clientId} 订阅设备 ${maskDeviceKeys(deviceId)} 状态更新`);
     
     // 发送订阅确认
     this.sendToClient(clientId, {
@@ -247,7 +246,7 @@ class WebSocketService extends EventEmitter {
         this.deviceSubscriptions.delete(deviceId);
       }
     }
-    console.log(`📡 客户端 ${clientId} 取消订阅设备 ${deviceId}`);
+    console.log(`📡 客户端 ${clientId} 取消订阅设备 ${maskDeviceKeys(deviceId)}`);
   }
 
   // 处理连接断开
@@ -274,7 +273,7 @@ class WebSocketService extends EventEmitter {
     }
     this.logStatusCache.set(cacheKey, newStatus);
 
-    const payload = JSON.stringify({
+    const payload = stringifyKeyMetadata({
       deviceId,
       logId,
       oldStatus,
@@ -293,14 +292,14 @@ class WebSocketService extends EventEmitter {
         this.broadcastLogStatusChange(JSON.parse(payload));
       }
     } catch (e) {
-      console.error('发布日志状态变化失败:', e.message);
+      console.error('发布日志状态变化失败:', maskDeviceKeys(e.message));
       this.broadcastLogStatusChange(JSON.parse(payload));
     }
   }
 
   // 推送批量状态变化（发布到 Redis 频道）
   async pushBatchStatusChange(deviceId, changes) {
-    const payload = JSON.stringify({
+    const payload = stringifyKeyMetadata({
       deviceId,
       changes,
       timestamp: Date.now(),
@@ -315,7 +314,7 @@ class WebSocketService extends EventEmitter {
         this.broadcastBatchStatusChange(JSON.parse(payload));
       }
     } catch (e) {
-      console.error('发布批量状态变化失败:', e.message);
+      console.error('发布批量状态变化失败:', maskDeviceKeys(e.message));
       this.broadcastBatchStatusChange(JSON.parse(payload));
     }
   }
@@ -335,7 +334,7 @@ class WebSocketService extends EventEmitter {
         timestamp
       };
       subscribers.forEach(clientId => this.sendToClient(clientId, message));
-      console.log(`📡 推送状态变化: 设备 ${deviceId}, 日志 ${logId}, ${oldStatus} → ${newStatus}`);
+      console.log(maskDeviceKeys(`📡 推送状态变化: 设备 ${deviceId}, 日志 ${logId}, ${oldStatus} → ${newStatus}`));
     }
   }
 
@@ -352,13 +351,13 @@ class WebSocketService extends EventEmitter {
         timestamp
       };
       subscribers.forEach(clientId => this.sendToClient(clientId, message));
-      console.log(`📡 推送批量状态变化: 设备 ${deviceId}, ${changes?.length || 0} 个变化`);
+      console.log(`📡 推送批量状态变化: 设备 ${maskDeviceKeys(deviceId)}, ${changes?.length || 0} 个变化`);
     }
   }
 
   // 推送MotionData任务状态变化（发布到 Redis 频道）
   async pushMotionDataTaskStatus(taskId, status, progress, userId, result = null, error = null) {
-    const payload = JSON.stringify({
+    const payload = stringifyKeyMetadata({
       taskId,
       status,
       progress,
@@ -377,7 +376,7 @@ class WebSocketService extends EventEmitter {
         this.broadcastMotionDataTaskStatus(JSON.parse(payload));
       }
     } catch (e) {
-      console.error('发布MotionData任务状态变化失败:', e.message);
+      console.error('发布MotionData任务状态变化失败:', maskDeviceKeys(e.message));
       this.broadcastMotionDataTaskStatus(JSON.parse(payload));
     }
   }
@@ -400,12 +399,12 @@ class WebSocketService extends EventEmitter {
     
     // 广播给所有连接的客户端（MotionData任务不依赖设备订阅）
     this.broadcast(message);
-    console.log(`📡 推送MotionData任务状态: 任务 ${taskId}, 状态 ${status}, 进度 ${progress}%`);
+    console.log(maskDeviceKeys(`📡 推送MotionData任务状态: 任务 ${taskId}, 状态 ${status}, 进度 ${progress}%`));
   }
 
   // 推送日志队列任务状态变化（发布到 Redis 频道）
   async pushLogTaskStatus(taskId, status, progress = 0, data = null, error = null) {
-    const payload = JSON.stringify({
+    const payload = stringifyKeyMetadata({
       taskId,
       status,
       progress,
@@ -423,7 +422,7 @@ class WebSocketService extends EventEmitter {
         this.broadcastLogTaskStatus(JSON.parse(payload));
       }
     } catch (e) {
-      console.error('发布日志任务状态变化失败:', e.message);
+      console.error('发布日志任务状态变化失败:', maskDeviceKeys(e.message));
       this.broadcastLogTaskStatus(JSON.parse(payload));
     }
   }
@@ -444,7 +443,7 @@ class WebSocketService extends EventEmitter {
 
   // 推送手术分析任务状态变化（发布到 Redis 频道）
   async pushSurgeryTaskStatus(taskId, status, progress = 0, data = null, error = null, deviceId = null) {
-    const payload = JSON.stringify({
+    const payload = stringifyKeyMetadata({
       taskId,
       status,
       progress,
@@ -463,7 +462,7 @@ class WebSocketService extends EventEmitter {
         this.broadcastSurgeryTaskStatus(JSON.parse(payload));
       }
     } catch (e) {
-      console.error('发布手术任务状态变化失败:', e.message);
+      console.error('发布手术任务状态变化失败:', maskDeviceKeys(e.message));
       this.broadcastSurgeryTaskStatus(JSON.parse(payload));
     }
   }
@@ -493,7 +492,7 @@ class WebSocketService extends EventEmitter {
   }
 
   async pushAgentTaskStatus(taskId, status, userId, meta = null) {
-    const payload = JSON.stringify({
+    const payload = stringifyKeyMetadata({
       taskId: String(taskId || ''),
       status: String(status || ''),
       userId: String(userId || ''),
@@ -515,13 +514,13 @@ class WebSocketService extends EventEmitter {
         this.broadcastAgentTaskStatus(JSON.parse(payload));
       }
     } catch (e) {
-      console.error('发布 Agent 任务状态变化失败:', e.message);
+      console.error('发布 Agent 任务状态变化失败:', maskDeviceKeys(e.message));
       this.broadcastAgentTaskStatus(JSON.parse(payload));
     }
   }
 
   async pushConversationMessageDelta(meta = {}) {
-    const payload = JSON.stringify({
+    const payload = stringifyKeyMetadata({
       taskId: String(meta?.taskId || ''),
       userId: String(meta?.userId || ''),
       traceId: String(meta?.traceId || ''),
@@ -542,7 +541,7 @@ class WebSocketService extends EventEmitter {
         this.broadcastConversationMessageDelta(JSON.parse(payload));
       }
     } catch (e) {
-      console.error('发布会话消息增量失败:', e.message);
+      console.error('发布会话消息增量失败:', maskDeviceKeys(e.message));
       this.broadcastConversationMessageDelta(JSON.parse(payload));
     }
   }
@@ -563,7 +562,7 @@ class WebSocketService extends EventEmitter {
       error,
       timestamp
     });
-    console.log(`📡 推送 Agent 任务状态: 任务 ${taskId}, 状态 ${status}, 用户 ${userId || '-'}`);
+    console.log(maskDeviceKeys(`📡 推送 Agent 任务状态: 任务 ${taskId}, 状态 ${status}, 用户 ${userId || '-'}`));
   }
 
   broadcastConversationMessageDelta(data) {
@@ -599,9 +598,9 @@ class WebSocketService extends EventEmitter {
     const ws = this.clients.get(clientId);
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
-        ws.send(JSON.stringify(message));
+        ws.send(stringifyKeyMetadata(message));
       } catch (error) {
-        console.error(`发送消息到客户端 ${clientId} 失败:`, error);
+        console.error(`发送消息到客户端 ${clientId} 失败:`, maskDeviceKeys(error.message));
         this.handleDisconnection(clientId);
       }
     }
@@ -621,15 +620,15 @@ class WebSocketService extends EventEmitter {
 
   // 获取连接统计信息
   getStats() {
+    const counts = new Map();
+    for (const [deviceId, subscribers] of this.deviceSubscriptions) {
+      const name = maskDeviceKeys(deviceId);
+      counts.set(name, (counts.get(name) || 0) + subscribers.size);
+    }
     return {
       totalClients: this.clients.size,
       totalSubscriptions: this.deviceSubscriptions.size,
-      deviceSubscriptions: Object.fromEntries(
-        Array.from(this.deviceSubscriptions.entries()).map(([deviceId, subscribers]) => [
-          deviceId,
-          subscribers.size
-        ])
-      )
+      deviceSubscriptions: Object.fromEntries(counts)
     };
   }
 

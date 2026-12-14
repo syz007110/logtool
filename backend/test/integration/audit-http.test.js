@@ -9,6 +9,7 @@ const User = require('../../src/models/user');
 const Role = require('../../src/models/role');
 const UserRole = require('../../src/models/user_role');
 const AuditLog = require('../../src/models/audit_log');
+const { auditService } = require('../../src/services/auditService');
 
 const TEST_ADMIN_ID = 91001;
 const TEST_USER_ID = 91002;
@@ -149,4 +150,22 @@ test('export above the configured limit returns 422 and writes FAILURE', { concu
   assert.ok(auditEvent);
   assert.equal(auditEvent.reason_code, 'AUDIT.EXPORT_LIMIT_EXCEEDED');
   assert.equal(auditEvent.details.exportedRowCount, null);
+});
+
+test('export limit with failed failure-audit write returns generic 500', { concurrency: false }, async () => {
+  const { admin } = await resetDatabase();
+  await insertSourceAuditRecord(1);
+  await insertSourceAuditRecord(2);
+  const originalRecord = auditService.record;
+  auditService.record = async () => { throw new Error('audit store unavailable'); };
+  try {
+    const response = await request('/api/audit-logs/export', {
+      method: 'POST', token: tokenFor(admin), body: { format: 'csv', filters: {} }
+    });
+    assert.equal(response.status, 500);
+    assert.equal(response.body.code, 'INTERNAL_ERROR');
+    assert.equal(await AuditLog.count(), 2);
+  } finally {
+    auditService.record = originalRecord;
+  }
 });

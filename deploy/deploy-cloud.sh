@@ -152,6 +152,9 @@ if [[ "$DEPLOY_TARGET" == "all" || "$DEPLOY_TARGET" == "mobile" ]]; then
   npm run build:mobile
 fi
 
+log "Applying database migrations before releasing the application"
+NODE_ENV=production npm --prefix "$REPO_DIR/backend" run db:migrate
+
 sync_artifact() {
   local source_dir="$1"
   local target_dir="$2"

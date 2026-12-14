@@ -1,35 +1,26 @@
-const { Op } = require('sequelize');
-const DeviceSeriesDict = require('../models/device_series_dict');
-const { attachCapabilitiesToSeriesRows } = require('../seriesStrategies/attachCapabilities');
+const { listSeries } = require('../services/deviceDictionaryService');
+const { getCapabilities } = require('../seriesStrategies/registry');
 
-const listDeviceSeries = async (req, res) => {
+async function listDeviceSeries(req, res) {
   try {
-    const { search = '', includeInactive = 'false' } = req.query;
-    const where = {};
-
-    if (String(includeInactive).toLowerCase() !== 'true') {
-      where.is_active = true;
-    }
-
-    if (search) {
-      where[Op.or] = [
-        { series_code: { [Op.like]: `%${search}%` } },
-        { series_name_zh: { [Op.like]: `%${search}%` } },
-        { series_name_en: { [Op.like]: `%${search}%` } }
-      ];
-    }
-
-    const rows = await DeviceSeriesDict.findAll({
-      where,
-      order: [['sort_order', 'ASC'], ['id', 'ASC']]
+    const rows = await listSeries();
+    const items = rows.map(row => {
+      const capabilities = getCapabilities(row.series_code);
+      return {
+        id: row.id,
+        code: row.series_code,
+        nameZh: row.series_name_zh,
+        nameEn: row.series_name_en,
+        capabilities: {
+          motionParse: capabilities.motion_parse,
+          surgeryAnalyze: capabilities.surgery_analyze
+        }
+      };
     });
-
-    return res.json({ series: attachCapabilitiesToSeriesRows(rows) });
-  } catch (e) {
-    return res.status(500).json({ message: '获取设备系列列表失败', error: e.message });
+    res.json({ items });
+  } catch (error) {
+    res.status(500).json({ code: 'INTERNAL_ERROR', message: req.t('shared.operationFailed') });
   }
-};
+}
 
-module.exports = {
-  listDeviceSeries
-};
+module.exports = { listDeviceSeries };

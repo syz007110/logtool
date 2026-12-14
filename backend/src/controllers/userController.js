@@ -1,14 +1,23 @@
 const User = require('../models/user');
 const Role = require('../models/role');
 const UserRole = require('../models/user_role');
-const bcrypt = require('bcryptjs');
-const { validatePasswordStrength } = require('../utils/passwordStrength');
 const { logOperation } = require('../utils/operationLogger');
 const { normalizePagination, MAX_PAGE_SIZE } = require('../constants/pagination');
 const { Op } = require('sequelize');
 const { sequelize } = require('../models');
-const { assignDefaultRole, assertCanDeactivateOrDelete } = require('../services/userRoleService');
+const { assertCanDeactivateOrDelete } = require('../services/userRoleService');
 const { fromHttpRequest } = require('../audit/httpAuditContext');
+const { userAccountService } = require('../services/userAccountService');
+
+function sendUserError(req, res, err) {
+  if (err.code === 'PASSWORD_POLICY_VIOLATION') return res.status(400).json({ message: req.t(`user.${err.reasonKey || 'passwordRequired'}`) });
+  if (err.code === 'OLD_PASSWORD_REQUIRED') return res.status(400).json({ message: req.t('user.oldPasswordRequired') });
+  if (err.code === 'OLD_PASSWORD_INCORRECT') return res.status(400).json({ message: req.t('user.oldPasswordIncorrect') });
+  if (err.code === 'USER_NOT_FOUND') return res.status(404).json({ message: req.t('shared.notFound') });
+  if (err.code === 'USERNAME_EXISTS' || err.name === 'SequelizeUniqueConstraintError') return res.status(409).json({ message: req.t('user.usernameExists') });
+  if (err.status === 422) return res.status(422).json({ code: err.code, message: err.message });
+  return res.status(500).json({ message: req.t('shared.operationFailed'), error: err.message });
+}
 
 // 查询用户列表（支持分页和搜索）
 const getUsers = async (req, res) => {
@@ -77,16 +86,7 @@ const createUser = async (req, res) => {
   try {
     const { username, password, email } = req.body;
     if (!username || !password) return res.status(400).json({ message: req.t('user.requiredUsernamePassword') });
-    const pw = validatePasswordStrength(password, username);
-    if (!pw.valid) return res.status(400).json({ message: req.t('user.' + pw.message) });
-    const exist = await User.findOne({ where: { username } });
-    if (exist) return res.status(409).json({ message: req.t('user.usernameExists') });
-    const password_hash = await bcrypt.hash(password, 10);
-    const user = await sequelize.transaction(async (transaction) => {
-      const created = await User.create({ username, password_hash, email }, { transaction });
-      await assignDefaultRole(created.id, { transaction });
-      return created;
-    });
+    const user = await userAccountService.create({ username, email, password });
     // 记录操作日志
     try {
       await logOperation({
@@ -103,7 +103,7 @@ const createUser = async (req, res) => {
     }
     res.status(201).json({ message: req.t('shared.created'), user: { id: user.id, username: user.username, email: user.email } });
   } catch (err) {
-    res.status(500).json({ message: req.t('shared.operationFailed'), error: err.message });
+    sendUserError(req, res, err);
   }
 };
 
@@ -116,42 +116,7 @@ const updateUser = async (req, res) => {
     if (!user) return res.status(404).json({ message: req.t('shared.notFound') });
     
     const isUpdatingSelf = req.user.id === parseInt(id);
-    const updateData = {};
-    
-    // 邮箱修改：所有用户都可以修改自己的邮箱
-    if (email !== undefined) {
-      updateData.email = email;
-    }
-    
-    // 状态和角色修改：只有管理员可以修改（权限已在中间件中检查）
-    if (!isUpdatingSelf || is_active !== undefined) {
-      if (is_active !== undefined) {
-        if (is_active === false) await sequelize.transaction((transaction) => assertCanDeactivateOrDelete(user.id, 'deactivate_user', fromHttpRequest(req), transaction));
-        updateData.is_active = is_active;
-      }
-    }
-    
-    // 更新基本信息（邮箱、状态）
-    if (Object.keys(updateData).length > 0) {
-      await user.update(updateData);
-    }
-    
-    // 密码修改逻辑
-    if (password) {
-      const pw = validatePasswordStrength(password, user.username);
-      if (!pw.valid) return res.status(400).json({ message: req.t('user.' + pw.message) });
-      if (isUpdatingSelf) {
-        if (!oldPassword) {
-          return res.status(400).json({ message: req.t('user.oldPasswordRequired') });
-        }
-        const isMatch = await bcrypt.compare(oldPassword, user.password_hash);
-        if (!isMatch) {
-          return res.status(400).json({ message: req.t('user.oldPasswordIncorrect') });
-        }
-      }
-      const password_hash = await bcrypt.hash(password, 10);
-      await user.update({ password_hash, must_change_password: false });
-    }
+    await userAccountService.update(user.id, { email, isActive: is_active, password, oldPassword, isUpdatingSelf, auditContext: fromHttpRequest(req) });
     // 记录操作日志
     try {
       await logOperation({
@@ -168,7 +133,7 @@ const updateUser = async (req, res) => {
     }
     res.json({ message: req.t('shared.updated') });
   } catch (err) {
-    res.status(500).json({ message: req.t('shared.operationFailed'), error: err.message });
+    sendUserError(req, res, err);
   }
 };
 

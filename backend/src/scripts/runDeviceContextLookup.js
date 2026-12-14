@@ -53,6 +53,7 @@ async function main() {
     deviceModel: args.deviceModel || '',
     seriesCode: args.seriesCode || '',
     decryptKey: args.decryptKey || '',
+    at: args.at,
     strict: args.strict || 'false',
     language: args.language || 'zh-CN'
   };
@@ -67,7 +68,6 @@ async function main() {
     const result = await execute({ args: payload });
     console.log(JSON.stringify({
       ok: true,
-      payload,
       result
     }, null, 2));
   } finally {

@@ -4,7 +4,7 @@ const { AuditValidationError } = require('./validation');
 
 const OUTCOMES = new Set(['SUCCESS', 'DENIED', 'FAILURE']);
 const ACTOR_TYPES = new Set(['USER', 'ANONYMOUS', 'SYSTEM']);
-const TARGET_TYPES = new Set(['USER', 'ROLE', 'PERMISSION', 'CONFIG', 'AUDIT_LOG', 'REPORT', 'DATA_RECORD']);
+const TARGET_TYPES = new Set(['USER', 'ROLE', 'PERMISSION', 'CONFIG', 'AUDIT_LOG', 'REPORT', 'DATA_RECORD', 'DEVICE', 'DEVICE_MODEL', 'HOSPITAL', 'DEVICE_KEY']);
 const TARGET_POLICIES = Object.freeze({
   REQUIRED: 'REQUIRED',
   OPTIONAL: 'OPTIONAL',
@@ -19,6 +19,17 @@ const ROLE_CODES_SCHEMA = Object.freeze({
   type: 'array',
   minItems: 1,
   items: { type: 'string', minLength: 1, maxLength: 50, pattern: '\\S' }
+});
+const PERMISSION_CODES_SCHEMA = Object.freeze({
+  type: 'array',
+  uniqueItems: true,
+  items: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' }
+});
+const PERMISSION_CHANGE_SNAPSHOT_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['permissionCodes'],
+  properties: { permissionCodes: PERMISSION_CODES_SCHEMA }
 });
 
 const EXPORT_FILTERS_SCHEMA = Object.freeze({
@@ -64,8 +75,13 @@ function createEventDefinition({ category, summary, targetPolicy, allowedTargetT
         throw new Error(`Unsupported audit outcome in definition: ${outcome}`);
       }
 
+      const outcomeTargetPolicy = outcomeDefinition.targetPolicy ?? targetPolicy;
+      if (!Object.values(TARGET_POLICIES).includes(outcomeTargetPolicy)) {
+        throw new Error(`Unsupported audit target policy: ${outcomeTargetPolicy}`);
+      }
       const validate = ajv.compile(outcomeDefinition.detailsSchema);
       return [outcome, Object.freeze({
+        targetPolicy: outcomeTargetPolicy,
         reasonCodes: new Set(outcomeDefinition.reasonCodes),
         validate
       })];
@@ -88,7 +104,109 @@ function createEventDefinition({ category, summary, targetPolicy, allowedTargetT
   });
 }
 
+function deviceKeyChange(summary) {
+  return createEventDefinition({
+    category: 'device', summary, targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['DEVICE_KEY'],
+    outcomes: {
+      SUCCESS: { reasonCodes: [null], detailsSchema: {
+        type: 'object', additionalProperties: false, required: ['internalDeviceId', 'validFrom', 'validTo', 'descriptionChanged'],
+        properties: {
+          internalDeviceId: { type: 'integer', minimum: 1 }, validFrom: { type: 'string', format: 'date-time' },
+          validTo: { type: ['string', 'null'], format: 'date-time' }, descriptionChanged: { type: 'boolean' }
+        }
+      } },
+      DENIED: { targetPolicy: TARGET_POLICIES.NONE, reasonCodes: ['DEVICE_KEY_INTERVAL_OVERLAP'], detailsSchema: {
+        type: 'object', additionalProperties: false, required: ['internalDeviceId', 'conflictScope'],
+        properties: {
+          internalDeviceId: { type: 'integer', minimum: 1 },
+          conflictScope: { enum: ['sameDevice', 'otherDevice'] }
+        }
+      } }
+    }
+  });
+}
+
+function lookupDetails(matched) {
+  return { type: 'object', additionalProperties: false, required: ['matched', 'atProvided'],
+    properties: { matched: { const: matched }, atProvided: { type: 'boolean' } } };
+}
+
 const AUDIT_EVENT_DEFINITIONS = Object.freeze({
+  'DEVICE_KEY.CREATED': deviceKeyChange('添加设备密钥'),
+  'DEVICE_KEY.UPDATED': deviceKeyChange('修改设备密钥'),
+  'DEVICE_KEY.DELETED': deviceKeyChange('删除设备密钥'),
+  'DEVICE_KEY.LOOKUP': createEventDefinition({
+    category: 'device', summary: '按密钥查找设备', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['DEVICE'],
+    outcomes: {
+      SUCCESS: { reasonCodes: [null], detailsSchema: lookupDetails(true) },
+      FAILURE: { targetPolicy: TARGET_POLICIES.NONE, reasonCodes: ['DEVICE_KEY_NOT_FOUND', 'DEVICE_KEY_AMBIGUOUS'], detailsSchema: lookupDetails(false) }
+    }
+  }),
+  'DEVICE.CREATED': createEventDefinition({
+    category: 'device', summary: '创建设备', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['DEVICE'],
+    outcomes: {
+      SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['seriesId', 'deviceModelId', 'hospitalId', 'hasSuffix'], properties: { seriesId: { type: 'integer', minimum: 1 }, deviceModelId: { type: 'integer', minimum: 1 }, hospitalId: { type: ['integer', 'null'], minimum: 1 }, hasSuffix: { type: 'boolean' } } } },
+      DENIED: {
+        targetPolicy: TARGET_POLICIES.NONE,
+        reasonCodes: ['DEVICE_MODEL_SERIES_MISMATCH'],
+        detailsSchema: {
+          type: 'object', additionalProperties: false, required: ['seriesId', 'deviceModelId'],
+          properties: { seriesId: { type: 'integer', minimum: 1 }, deviceModelId: { type: 'integer', minimum: 1 } }
+        }
+      }
+    }
+  }),
+  'DEVICE.HOSPITAL_CHANGED': createEventDefinition({
+    category: 'device', summary: '变更设备医院', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['DEVICE'],
+    outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['oldHospitalId', 'newHospitalId'], properties: { oldHospitalId: { type: ['integer', 'null'], minimum: 1 }, newHospitalId: { type: ['integer', 'null'], minimum: 1 } } } } }
+  }),
+  'DEVICE.DELETED': createEventDefinition({
+    category: 'device', summary: '删除设备', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['DEVICE'],
+    outcomes: {
+      SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['seriesId', 'deviceModelId'], properties: { seriesId: { type: ['integer', 'null'], minimum: 1 }, deviceModelId: { type: ['integer', 'null'], minimum: 1 } } } },
+      DENIED: { reasonCodes: ['DEVICE_IN_USE'], detailsSchema: {
+        type: 'object', additionalProperties: false, required: ['mysql', 'postgres'],
+        properties: {
+          mysql: { type: 'object', additionalProperties: { type: 'integer', minimum: 0 } },
+          postgres: { type: 'object', additionalProperties: { type: 'integer', minimum: 0 } }
+        }
+      } }
+    }
+  }),
+  'DEVICE_MODEL.CREATED': createEventDefinition({
+    category: 'device', summary: '创建设备型号', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['DEVICE_MODEL'],
+    outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['seriesId', 'numberDigits'], properties: { seriesId: { type: 'integer', minimum: 1 }, numberDigits: { type: 'integer', minimum: 1, maximum: 9 } } } } }
+  }),
+  'DEVICE_MODEL.STATUS_CHANGED': createEventDefinition({
+    category: 'device', summary: '变更设备型号状态', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['DEVICE_MODEL'],
+    outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['activeBefore', 'activeAfter'], properties: { activeBefore: { type: 'boolean' }, activeAfter: { type: 'boolean' } } } } }
+  }),
+  'DEVICE_MODEL.DELETED': createEventDefinition({
+    category: 'device', summary: '删除设备型号', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['DEVICE_MODEL'],
+    outcomes: {
+      SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['seriesId'], properties: { seriesId: { type: 'integer', minimum: 1 } } } },
+      DENIED: { reasonCodes: ['DEVICE_MODEL_IN_USE'], detailsSchema: { type: 'object', additionalProperties: false, required: ['deviceCount'], properties: { deviceCount: { type: 'integer', minimum: 1 } } } }
+    }
+  }),
+  'HOSPITAL.CREATED': createEventDefinition({
+    category: 'device', summary: '创建医院', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['HOSPITAL'],
+    outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['countryCode', 'regionCode'], properties: { countryCode: { type: 'string', minLength: 2, maxLength: 16 }, regionCode: { type: 'string', minLength: 1, maxLength: 64 } } } } }
+  }),
+  'HOSPITAL.STATUS_CHANGED': createEventDefinition({
+    category: 'device', summary: '变更医院状态', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['HOSPITAL'],
+    outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['activeBefore', 'activeAfter'], properties: { activeBefore: { type: 'boolean' }, activeAfter: { type: 'boolean' } } } } }
+  }),
+  'HOSPITAL.RENAMED': createEventDefinition({
+    category: 'device', summary: '修改医院名称', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['HOSPITAL'],
+    outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['nameChanged'], properties: { nameChanged: { const: true } } } } }
+  }),
+  'HOSPITAL.DELETED': createEventDefinition({
+    category: 'device', summary: '删除医院', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['HOSPITAL'],
+    outcomes: {
+      SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['countryCode', 'regionCode'], properties: { countryCode: { type: 'string', minLength: 2, maxLength: 16 }, regionCode: { type: 'string', minLength: 1, maxLength: 64 } } } },
+      DENIED: { reasonCodes: ['HOSPITAL_IN_USE'], detailsSchema: { type: 'object', additionalProperties: false, required: ['deviceCount'], properties: { deviceCount: { type: 'integer', minimum: 1 } } } }
+    }
+  }),
   'AUTH.LOCAL_LOGIN': createEventDefinition({
     category: 'auth', summary: '本地登录', targetPolicy: TARGET_POLICIES.OPTIONAL, allowedTargetTypes: ['USER'],
     outcomes: {
@@ -121,6 +239,13 @@ const AUDIT_EVENT_DEFINITIONS = Object.freeze({
       DENIED: { reasonCodes: ['PASSWORD_POLICY_VIOLATION'], detailsSchema: { type: 'object', additionalProperties: false } }
     }
   }),
+  'AUTH.ADMIN_CREDENTIAL_RECOVERED': createEventDefinition({
+    category: 'auth', summary: '运维恢复超级管理员凭据', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['USER'],
+    outcomes: {
+      SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['ticketId', 'operatorId', 'revokedSessionCount', 'localLoginEnabledBefore', 'localLoginEnabledAfter'], properties: { ticketId: NON_EMPTY_STRING, operatorId: NON_EMPTY_STRING, revokedSessionCount: { type: 'integer', minimum: 0 }, localLoginEnabledBefore: { type: 'boolean' }, localLoginEnabledAfter: { const: true } } } },
+      DENIED: { reasonCodes: ['RECOVERY_TARGET_INVALID', 'RECOVERY_NOT_SUPER_ADMIN', 'RECOVERY_LOCAL_LOGIN_DISABLED', 'PASSWORD_POLICY_VIOLATION', 'RECOVERY_SESSION_VERSION_EXHAUSTED'], detailsSchema: { type: 'object', additionalProperties: false, required: ['ticketId', 'operatorId'], properties: { ticketId: NON_EMPTY_STRING, operatorId: NON_EMPTY_STRING } } }
+    }
+  }),
   'AUTH.REFRESH_TOKEN_REUSE_DETECTED': createEventDefinition({
     category: 'auth', summary: '检测到刷新令牌重放', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['USER'],
     outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['revokedSessionCount'], properties: { revokedSessionCount: { type: 'integer', minimum: 0 } } } } }
@@ -128,7 +253,7 @@ const AUDIT_EVENT_DEFINITIONS = Object.freeze({
   'RBAC.ROLE_CREATED': createEventDefinition({ category: 'rbac', summary: '创建自定义角色', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['ROLE'], outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['roleCode'], properties: { roleCode: NON_EMPTY_STRING } } } } }),
   'RBAC.ROLE_UPDATED': createEventDefinition({ category: 'rbac', summary: '更新角色', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['ROLE'], outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['roleCode'], properties: { roleCode: NON_EMPTY_STRING } } } } }),
   'RBAC.ROLE_DELETED': createEventDefinition({ category: 'rbac', summary: '删除角色', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['ROLE'], outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['roleCode'], properties: { roleCode: NON_EMPTY_STRING } } } } }),
-  'RBAC.ROLE_PERMISSIONS_UPDATED': createEventDefinition({ category: 'rbac', summary: '更新角色权限', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['ROLE'], outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['before', 'after'], properties: { before: { type: 'object' }, after: { type: 'object' } } } } } }),
+  'RBAC.ROLE_PERMISSIONS_UPDATED': createEventDefinition({ category: 'rbac', summary: '更新角色权限', targetPolicy: TARGET_POLICIES.REQUIRED, allowedTargetTypes: ['ROLE'], outcomes: { SUCCESS: { reasonCodes: [null], detailsSchema: { type: 'object', additionalProperties: false, required: ['before', 'after'], properties: { before: PERMISSION_CHANGE_SNAPSHOT_SCHEMA, after: PERMISSION_CHANGE_SNAPSHOT_SCHEMA } } } } }),
   'RBAC.USER_ROLE_REASSIGNED': createEventDefinition({
     category: 'rbac',
     summary: '用户角色重新分配',

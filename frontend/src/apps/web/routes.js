@@ -22,9 +22,9 @@ export const webRoutes = [
     meta: { requiresAuth: false }
   },
   {
-    path: '/register',
-    name: 'Register',
-    component: () => import('../../views/Register.vue'),
+    path: '/admin/login',
+    name: 'AdminLogin',
+    component: () => import('../../views/Login.vue'),
     meta: { requiresAuth: false }
   },
   {
@@ -141,7 +141,7 @@ export const webRoutes = [
         path: 'history',
         name: 'History',
         component: () => import('../../views/History.vue'),
-        meta: { requiresPermission: ['history:read_all', 'history:read_own'] }
+        meta: { requiresPermission: ['audit:read', 'audit:export'] }
       },
       {
         path: 'users',

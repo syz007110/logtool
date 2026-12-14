@@ -19,9 +19,9 @@
               <el-select v-model="countryCode" :placeholder="$t('devices.country')" clearable filterable style="width: 140px; margin-left: 8px;" @change="onCountryChange">
                 <el-option
                   v-for="item in countryOptions"
-                  :key="item.country_code"
+                  :key="item.code"
                   :label="getCountryOptionLabel(item)"
-                  :value="item.country_code"
+                  :value="item.code"
                 />
               </el-select>
               <el-select
@@ -33,7 +33,7 @@
                 :disabled="!countryCode"
                 @change="onRegionChange"
               >
-                <el-option v-for="item in regionOptions" :key="item.region_code" :label="item.region_name || item.region_name_en || item.region_code" :value="item.region_code" />
+                <el-option v-for="item in regionOptions" :key="item.code" :label="item.name || item.nameEn || item.code" :value="item.code" />
               </el-select>
               <el-select
                 v-model="hospitalId"
@@ -52,28 +52,29 @@
                 <el-option v-for="item in hospitalFilterOptions" :key="item.id" :label="formatHospitalDisplayName(item)" :value="item.id" />
               </el-select>
             </div>
-            <div class="action-section" v-if="$store.getters['auth/hasPermission']('device:create')">
-              <el-button type="primary" @click="openEdit()">{{ $t('devices.addDevice') }}</el-button>
+            <div class="action-section">
+              <DeviceKeyLookup v-if="hasDeviceReadPermission" />
+              <el-button v-if="$store.getters['auth/hasPermission']('device:create')" type="primary" @click="openEdit()">{{ $t('devices.addDevice') }}</el-button>
             </div>
           </div>
 
           <!-- 设备列表 - 固定表头 -->
           <div class="table-container">
-            <el-table :data="devices" :loading="loading" :height="tableHeight" style="width: 100%">
-        <el-table-column prop="device_id" :label="$t('shared.deviceId')" min-width="120" />
-        <el-table-column prop="device_model" :label="$t('devices.deviceModel')" min-width="110" />
+            <el-table :data="devices" v-loading="loading" :height="tableHeight" style="width: 100%">
+        <el-table-column prop="deviceNumber" :label="$t('shared.deviceId')" min-width="120" />
+        <el-table-column prop="deviceModel" :label="$t('devices.deviceModel')" min-width="110" />
         <el-table-column :label="$t('devices.deviceSeries')" min-width="140">
-          <template #default="{ row }">{{ getSeriesDisplayName(row) || '-' }}</template>
+          <template #default="{ row }">{{ getSeriesLabel(row.seriesCode, row.seriesNameZh, row.seriesNameEn) || '-' }}</template>
         </el-table-column>
-        <el-table-column prop="hospital_code" :label="$t('devices.hospitalCode')" min-width="130" />
-        <el-table-column prop="hospital_name" :label="$t('devices.hospital')" min-width="160">
+        <el-table-column prop="hospitalCode" :label="$t('devices.hospitalCode')" min-width="130" />
+        <el-table-column prop="hospitalName" :label="$t('devices.hospital')" min-width="160">
           <template #default="{ row }">
-            <span v-if="row.hospital_name">{{ maskHospitalName(row.hospital_name, hasDeviceReadPermission) }}</span>
+            <span v-if="row.hospitalName">{{ maskHospitalName(row.hospitalName, hasDeviceReadPermission) }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="country_code" :label="$t('devices.country')" width="80" />
+        <el-table-column prop="countryCode" :label="$t('devices.country')" width="80" />
         <el-table-column :label="$t('devices.region')" min-width="100">
-          <template #default="{ row }">{{ row.region_name || row.region_code || '-' }}</template>
+          <template #default="{ row }">{{ row.regionName || row.regionCode || '-' }}</template>
         </el-table-column>
         <el-table-column :label="$t('shared.operation')" width="140" align="left" fixed="right" v-if="$store.getters['auth/hasPermission']('device:update') || $store.getters['auth/hasPermission']('device:delete')">
           <template #default="{ row }">
@@ -133,41 +134,38 @@
                 />
               </el-select>
             </div>
-            <div class="action-section" v-if="$store.getters['auth/hasPermission']('device:update')">
-              <el-button type="primary" @click="openModelEdit()">{{ $t('devices.addModel') }}</el-button>
+            <div class="action-section" v-if="$store.getters['auth/hasPermission']('device:create')">
+              <el-button type="primary" @click="openModelCreate">{{ $t('devices.addModel') }}</el-button>
             </div>
           </div>
 
           <!-- 设备型号列表 - 固定表头 -->
           <div class="table-container">
-            <el-table :data="deviceModels" :loading="modelsLoading" :height="tableHeight" style="width: 100%">
-            <el-table-column prop="device_model" :label="$t('devices.deviceModel')" min-width="180">
-              <template #default="{ row }">{{ row.device_model }}</template>
-            </el-table-column>
+            <el-table v-loading="modelsLoading" :data="deviceModels" :height="tableHeight" style="width: 100%">
+            <el-table-column prop="name" :label="$t('devices.deviceModel')" min-width="180" />
             <el-table-column :label="$t('devices.deviceSeries')" min-width="160">
-              <template #default="{ row }">{{ getSeriesDisplayName(row.DeviceSeries || row) || '-' }}</template>
+              <template #default="{ row }">{{ getSeriesLabel(row.series?.code, row.series?.nameZh, row.series?.nameEn) || '-' }}</template>
             </el-table-column>
             <el-table-column :label="$t('devices.status')" width="100">
               <template #default="{ row }">
-                <el-tag :type="row.is_active ? 'success' : 'info'" size="small">{{ row.is_active ? $t('devices.enabled') : $t('devices.disabled') }}</el-tag>
+                <el-tag :type="row.active ? 'success' : 'info'" size="small">{{ row.active ? $t('devices.enabled') : $t('devices.disabled') }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="created_at" :label="$t('devices.createdAt')" min-width="160">
+            <el-table-column prop="createdAt" :label="$t('devices.createdAt')" min-width="160">
               <template #default="{ row }">
-                {{ formatDate(row.created_at) }}
+                {{ formatDate(row.createdAt) }}
               </template>
             </el-table-column>
-            <el-table-column prop="updated_at" :label="$t('devices.updatedAt')" min-width="180">
+            <el-table-column prop="updatedAt" :label="$t('devices.updatedAt')" min-width="180">
               <template #default="{ row }">
-                {{ formatDate(row.updated_at) }}
+                {{ formatDate(row.updatedAt) }}
               </template>
             </el-table-column>
             <el-table-column :label="$t('shared.operation')" min-width="220" v-if="$store.getters['auth/hasPermission']('device:update') || $store.getters['auth/hasPermission']('device:delete')">
               <template #default="{ row }">
                 <div class="operation-buttons">
-                  <el-button size="small" text @click="openModelEdit(row)" v-if="$store.getters['auth/hasPermission']('device:update')">{{ $t('shared.edit') }}</el-button>
                   <el-button size="small" text @click="onToggleModelStatus(row)" v-if="$store.getters['auth/hasPermission']('device:update')">
-                    {{ row.is_active ? $t('devices.disable') : $t('devices.enable') }}
+                    {{ row.active ? $t('devices.disable') : $t('devices.enable') }}
                   </el-button>
                   <el-button size="small" text @click="onDeleteModel(row)" v-if="$store.getters['auth/hasPermission']('device:delete')" style="color: var(--el-color-danger);">{{ $t('shared.delete') }}</el-button>
                 </div>
@@ -194,12 +192,12 @@
           <div class="action-bar">
             <div class="search-section">
               <el-input v-model="hospitalSearch" :placeholder="$t('devices.searchHospitalPlaceholder')" style="width: 300px" clearable @input="handleHospitalSearch" />
-              <el-select v-model="hospitalCountryCode" :placeholder="$t('devices.country')" clearable filterable style="width: 140px; margin-left: 8px;" @change="handleHospitalSearch">
+              <el-select v-model="hospitalCountryCode" :placeholder="$t('devices.country')" clearable filterable style="width: 140px; margin-left: 8px;">
                 <el-option
                   v-for="item in countryOptions"
-                  :key="item.country_code"
+                  :key="item.code"
                   :label="getCountryOptionLabel(item)"
-                  :value="item.country_code"
+                  :value="item.code"
                 />
               </el-select>
               <el-select
@@ -211,32 +209,35 @@
                 :disabled="!hospitalCountryCode"
                 @change="handleHospitalSearch"
               >
-                <el-option v-for="item in hospitalRegionOptions" :key="item.region_code" :label="item.region_name || item.region_name_en || item.region_code" :value="item.region_code" />
+                <el-option v-for="item in hospitalRegionOptions" :key="item.code" :label="item.name || item.nameEn || item.code" :value="item.code" />
               </el-select>
             </div>
-            <div class="action-section" v-if="$store.getters['auth/hasPermission']('device:update')">
+            <div class="action-section" v-if="$store.getters['auth/hasPermission']('device:create')">
               <el-button type="primary" @click="openHospitalEdit()">{{ $t('devices.addHospital') }}</el-button>
             </div>
           </div>
 
           <div class="table-container">
-            <el-table :data="hospitals" :loading="hospitalsLoading" :height="tableHeight" style="width: 100%">
-              <el-table-column prop="hospital_code" :label="$t('devices.hospitalCode')" width="180" />
+            <el-table v-loading="hospitalsLoading" :data="hospitals" :height="tableHeight" style="width: 100%">
+              <el-table-column prop="code" :label="$t('devices.hospitalCode')" width="180" />
               <el-table-column :label="$t('devices.hospitalName')" min-width="260">
                 <template #default="{ row }">{{ formatHospitalDisplayName(row) }}</template>
               </el-table-column>
-              <el-table-column prop="country_code" :label="$t('devices.country')" width="100" />
+              <el-table-column prop="countryCode" :label="$t('devices.country')" width="100" />
               <el-table-column :label="$t('devices.region')" min-width="160">
-                <template #default="{ row }">{{ row.Region?.region_name || row.region_code || '-' }}</template>
+                <template #default="{ row }">{{ row.region?.name || row.regionCode || '-' }}</template>
               </el-table-column>
               <el-table-column :label="$t('devices.status')" width="100">
                 <template #default="{ row }">
-                  <el-tag :type="row.status ? 'success' : 'info'" size="small">{{ row.status ? $t('devices.enabled') : $t('devices.disabled') }}</el-tag>
+                  <el-tag :type="row.active ? 'success' : 'info'" size="small">{{ row.active ? $t('devices.enabled') : $t('devices.disabled') }}</el-tag>
                 </template>
               </el-table-column>
               <el-table-column :label="$t('shared.operation')" width="180" v-if="$store.getters['auth/hasPermission']('device:update') || $store.getters['auth/hasPermission']('device:delete')">
                 <template #default="{ row }">
-                  <el-button size="small" text @click="openHospitalEdit(row)" v-if="$store.getters['auth/hasPermission']('device:update')">{{ $t('shared.edit') }}</el-button>
+                  <el-button v-if="canEdit" size="small" text @click="openHospitalEdit(row)">{{ $t('shared.edit') }}</el-button>
+                  <el-button v-if="canEdit" size="small" text :disabled="savingHospitalStatus" @click="onToggleHospitalStatus(row)">
+                    {{ row.active ? $t('devices.disable') : $t('devices.enable') }}
+                  </el-button>
                   <el-button size="small" text style="color: var(--el-color-danger)" @click="onDeleteHospital(row)" v-if="$store.getters['auth/hasPermission']('device:delete')">{{ $t('shared.delete') }}</el-button>
                 </template>
               </el-table-column>
@@ -261,49 +262,41 @@
     <el-dialog v-model="showEdit" :title="editing ? $t('devices.editDevice') : $t('devices.addDevice')" width="800px" class="app-dialog management-dialog" align-center>
       <el-tabs v-model="activeTab" v-if="editing">
         <el-tab-pane :label="$t('devices.tabBasicInfo')" name="basic">
-          <el-form :model="form" label-width="110px" :rules="rules" ref="formRef">
-            <el-form-item :label="$t('shared.deviceId')" prop="device_id">
-              <el-input v-model="form.device_id" :disabled="!!editing" :placeholder="$t('devices.deviceIdPlaceholder')" />
+          <el-form :model="form" label-width="110px">
+            <el-form-item :label="$t('shared.deviceId')">
+              <el-input :model-value="editing.deviceNumber" readonly />
             </el-form-item>
             <el-row :gutter="12">
               <el-col :span="12">
-                <el-form-item :label="$t('devices.deviceSeries')" prop="device_series_id">
-                  <el-select v-model="form.device_series_id" style="width: 100%" :placeholder="$t('devices.selectDeviceSeries')" @change="onDeviceSeriesChange">
-                    <el-option
-                      v-for="item in deviceSeriesOptions"
-                      :key="item.id"
-                      :label="getSeriesDisplayName(item)"
-                      :value="item.id"
-                    />
-                  </el-select>
+                <el-form-item :label="$t('devices.deviceSeries')">
+                  <el-input :model-value="getSeriesLabel(editing.seriesCode, editing.seriesNameZh, editing.seriesNameEn) || ''" readonly />
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item :label="$t('devices.deviceModel')" prop="device_model_id">
-                  <el-select v-model="form.device_model_id" filterable clearable style="width: 100%" @change="onDeviceModelChange">
-                    <el-option
-                      v-for="item in filteredDeviceModelOptions"
-                      :key="item.id || item.device_model"
-                      :label="item.device_model"
-                      :value="item.id"
-                    />
-                  </el-select>
+                <el-form-item :label="$t('devices.deviceModel')">
+                  <el-input :model-value="editing.deviceModel || ''" readonly />
                 </el-form-item>
               </el-col>
             </el-row>
-            <el-form-item :label="$t('devices.hospital')" prop="hospital_id">
+            <el-form-item :label="$t('devices.hospital')" prop="hospitalId">
               <el-select
-                v-model="form.hospital_id"
+                v-model="form.hospitalId"
                 filterable
                 remote
                 clearable
                 reserve-keyword
                 :remote-method="remoteSearchHospitals"
+                :loading="hospitalOptionsLoading"
                 :placeholder="$t('devices.selectHospitalOptional')"
                 style="width: 100%"
-                @change="onDeviceHospitalChange"
               >
-                <el-option v-for="item in hospitalOptions" :key="item.id" :label="formatHospitalDisplayName(item)" :value="item.id" />
+                <el-option
+                  v-for="item in deviceHospitalOptions"
+                  :key="item.id"
+                  :label="formatHospitalDisplayName(item)"
+                  :value="item.id"
+                  :disabled="item.active === false"
+                />
               </el-select>
             </el-form-item>
             <el-form-item :label="$t('devices.country')">
@@ -314,22 +307,23 @@
             </el-form-item>
           </el-form>
         </el-tab-pane>
-        <el-tab-pane :label="$t('devices.tabKeys')" name="keys">
+        <el-tab-pane :label="$t('devices.tabKeys')" name="keys" :disabled="!editing?.id">
           <div class="keys-management">
             <div class="keys-header">
               <span class="keys-title">{{ $t('devices.keysTitle') }}</span>
             </div>
-            <el-table :data="editableKeys" :loading="keysLoading" style="width: 100%" border>
+            <el-table :data="editableKeys" v-loading="keysLoading" style="width: 100%" border>
               <el-table-column prop="key_value" :label="$t('devices.keyValue')" width="160">
-                <template #default="{ row, $index }">
+                <template #default="{ row }">
                   <el-input
                     v-if="row.editing"
                     v-model="row.key_value"
-                    placeholder="00-01-05-77-6a-09"
+                    type="password" autocomplete="off"
+                    :placeholder="row.id ? $t('devices.keepStoredKey') : $t('devices.keyExample')"
                     size="small"
                     :class="{ 'error-input': row.errors?.key_value }"
                   />
-                  <code v-else>{{ row.key_value }}</code>
+                  <code v-else>{{ row.maskedKey }}</code>
                   <div v-if="row.errors?.key_value" class="error-message">{{ row.errors.key_value }}</div>
                 </template>
               </el-table-column>
@@ -385,7 +379,7 @@
               <el-table-column :label="$t('shared.operation')" width="150" fixed="right">
                 <template #default="{ row, $index }">
                   <template v-if="row.editing">
-                    <el-button size="small" type="primary" @click="saveKeyRow(row, $index)">{{ $t('shared.save') }}</el-button>
+                    <el-button size="small" type="primary" :loading="savingKey" @click="saveKeyRow(row)">{{ $t('shared.save') }}</el-button>
                     <el-button size="small" @click="cancelEditKey(row, $index)">{{ $t('shared.cancel') }}</el-button>
                   </template>
                   <template v-else>
@@ -395,6 +389,8 @@
                 </template>
               </el-table-column>
             </el-table>
+            <el-pagination v-if="keyTotal > 20" v-model:current-page="keyPage" :page-size="20" :total="keyTotal"
+              layout="prev, pager, next" @current-change="loadDeviceKeys(editing.id)" />
             <div class="add-key-row" v-if="editing">
               <el-button type="primary" plain @click="addNewKeyRow" :disabled="hasNewKeyRow">
                 <el-icon><Plus /></el-icon>
@@ -408,13 +404,10 @@
         </el-tab-pane>
       </el-tabs>
       <el-form v-else :model="form" label-width="110px" :rules="rules" ref="formRef">
-        <el-form-item :label="$t('shared.deviceId')" prop="device_id">
-          <el-input v-model="form.device_id" :disabled="!!editing" :placeholder="$t('devices.deviceIdPlaceholder')" />
-        </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item :label="$t('devices.deviceSeries')" prop="device_series_id">
-              <el-select v-model="form.device_series_id" style="width: 100%" :placeholder="$t('devices.selectDeviceSeries')" @change="onDeviceSeriesChange">
+            <el-form-item :label="$t('devices.deviceSeries')" prop="seriesId">
+              <el-select v-model="form.seriesId" style="width: 100%" :placeholder="$t('devices.selectDeviceSeries')" @change="onDeviceSeriesChange">
                 <el-option
                   v-for="item in deviceSeriesOptions"
                   :key="item.id"
@@ -425,29 +418,64 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item :label="$t('devices.deviceModel')" prop="device_model_id">
-              <el-select v-model="form.device_model_id" filterable clearable style="width: 100%" @change="onDeviceModelChange">
+            <el-form-item :label="$t('devices.deviceModel')" prop="deviceModelId">
+              <el-select
+                v-model="form.deviceModelId"
+                filterable remote clearable
+                :remote-method="loadDeviceModelOptions"
+                :loading="deviceModelOptionsLoading"
+                :placeholder="$t('devices.rules.modelRequired')"
+                style="width: 100%"
+                @change="onDeviceModelChange"
+              >
                 <el-option
                   v-for="item in filteredDeviceModelOptions"
-                  :key="item.id || item.device_model"
-                  :label="item.device_model"
+                  :key="item.id"
+                  :label="formatDeviceModelOption(item)"
                   :value="item.id"
                 />
               </el-select>
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item :label="$t('devices.hospital')" prop="hospital_id">
+        <el-form-item :label="$t('devices.deviceNumberPart')" prop="number">
+          <el-input v-model.trim="form.number" inputmode="numeric">
+            <template v-if="deviceNumberPrefix" #prepend>{{ deviceNumberPrefix }}</template>
+          </el-input>
+        </el-form-item>
+        <el-form-item :label="$t('devices.deviceNumberSuffix')">
           <el-select
-            v-model="form.hospital_id"
+            v-model="form.suffixCode"
+            :empty-values="[null, undefined]"
+            :disabled="!deviceNumberSuffixCodes.length"
+            :placeholder="deviceNumberSuffixesLoading ? $t('shared.loading') : $t('shared.noData')"
+          >
+            <el-option
+              v-for="code in deviceNumberSuffixCodes"
+              :key="code"
+              :label="$t(`devices.deviceNumberSuffixOptions.${code || 'none'}`, code)"
+              :value="code"
+            />
+          </el-select>
+          <el-button
+            v-if="!deviceNumberSuffixesLoading && !deviceNumberSuffixCodes.length"
+            type="primary" link @click="loadDeviceNumberSuffixes"
+          >{{ $t('shared.retry') }}</el-button>
+        </el-form-item>
+        <el-form-item :label="$t('shared.deviceId')">
+          <el-input :model-value="deviceNumberPreview" readonly />
+        </el-form-item>
+        <el-form-item :label="$t('devices.hospital')" prop="hospitalId">
+          <el-select
+            v-model="form.hospitalId"
             filterable
             remote
             clearable
             reserve-keyword
             :remote-method="remoteSearchHospitals"
+            :loading="hospitalOptionsLoading"
             :placeholder="$t('devices.selectHospitalOptional')"
             style="width: 100%"
-            @change="onDeviceHospitalChange"
           >
             <el-option v-for="item in hospitalOptions" :key="item.id" :label="formatHospitalDisplayName(item)" :value="item.id" />
           </el-select>
@@ -461,15 +489,18 @@
       </el-form>
       <template #footer>
         <el-button type="default" @click="showEdit=false">{{ $t('shared.cancel') }}</el-button>
-        <el-button type="primary" :loading="saving" @click="save" v-if="activeTab === 'basic' || !editing">{{ $t('shared.save') }}</el-button>
+        <el-button
+          v-if="activeTab === 'basic' || !editing"
+          type="primary" :loading="saving" :disabled="!editing && !deviceNumberSuffixCodes.length" @click="save"
+        >{{ $t('shared.save') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 设备型号编辑对话框 -->
-    <el-dialog v-model="showModelEdit" :title="editingModel ? $t('devices.modelDialogEdit') : $t('devices.modelDialogAdd')" width="500px" class="app-dialog management-dialog" align-center>
+    <el-dialog v-model="showModelEdit" :title="$t('devices.modelDialogAdd')" width="500px" class="app-dialog management-dialog" align-center>
       <el-form :model="modelForm" label-width="100px" ref="modelFormRef">
-        <el-form-item :label="$t('devices.deviceSeries')" prop="series_id" :rules="[{ required: true, message: t('devices.rules.seriesRequired'), trigger: 'change' }]">
-          <el-select v-model="modelForm.series_id" style="width: 100%" clearable :placeholder="$t('devices.selectDeviceSeries')">
+        <el-form-item :label="$t('devices.deviceSeries')" prop="seriesId" :rules="[{ required: true, message: t('devices.rules.seriesRequired'), trigger: 'change' }]">
+          <el-select v-model="modelForm.seriesId" style="width: 100%" clearable :placeholder="$t('devices.selectDeviceSeries')">
             <el-option
               v-for="item in deviceSeriesOptions"
               :key="item.id"
@@ -478,11 +509,8 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item :label="$t('devices.deviceModel')" prop="device_model" :rules="[{ required: true, message: t('devices.rules.modelRequired'), trigger: 'blur' }]">
-          <el-input v-model="modelForm.device_model" :placeholder="$t('devices.modelPlaceholder')" />
-        </el-form-item>
-        <el-form-item :label="$t('devices.status')">
-          <el-switch v-model="modelForm.is_active" :active-text="$t('devices.enabled')" :inactive-text="$t('devices.disabled')" />
+        <el-form-item :label="$t('devices.deviceModel')" prop="name" :rules="[{ required: true, message: t('devices.rules.modelRequired'), trigger: 'blur' }]">
+          <el-input v-model.trim="modelForm.name" :placeholder="$t('devices.modelPlaceholder')" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -492,63 +520,54 @@
     </el-dialog>
 
     <el-dialog v-model="showHospitalEdit" :title="editingHospital ? $t('devices.hospitalDialogEdit') : $t('devices.hospitalDialogAdd')" width="560px" class="app-dialog management-dialog" align-center>
-      <el-form :model="hospitalForm" label-width="100px" ref="hospitalFormRef">
-        <el-form-item :label="$t('devices.hospitalCode')" prop="code_suffix" :rules="hospitalCodeRules">
-          <el-input
-            v-model="hospitalForm.code_suffix"
-            maxlength="4"
-            :placeholder="$t('devices.hospitalCodeSuffixPlaceholder')"
-            @input="onHospitalCodeSuffixInput"
-            @blur="checkHospitalCodeDuplicate"
-          >
-            <template #prepend>{{ hospitalCodePrefix }}</template>
-          </el-input>
-          <div style="font-size: 12px; color: #909399; margin-top: 4px;">
-            {{ $t('devices.hospitalCodeRuleHint') }}
-          </div>
-          <div v-if="hospitalCodeDuplicate" class="error-message">{{ $t('devices.hospitalCodeDuplicate') }}</div>
+      <el-form ref="hospitalFormRef" :model="hospitalForm" label-width="100px">
+        <el-form-item v-if="editingHospital" :label="$t('devices.hospitalCode')">
+          <el-input :model-value="editingHospital.code" readonly />
         </el-form-item>
-        <el-form-item :label="$t('devices.hospitalName')" prop="hospital_name_std" :rules="[{ required: true, message: t('devices.hospitalNameRequired'), trigger: 'blur' }]">
-          <el-input v-model="hospitalForm.hospital_name_std" />
-        </el-form-item>
-        <el-form-item :label="$t('devices.country')" prop="country_code" :rules="[{ required: true, message: t('devices.rules.countryRequired'), trigger: 'change' }]">
-          <el-select
-            v-model="hospitalForm.country_code"
-            :placeholder="$t('devices.selectCountry')"
-            filterable
+        <el-form-item :label="$t('devices.hospitalName')" prop="name" :rules="[{ required: true, message: t('devices.hospitalNameRequired'), trigger: 'blur' }]">
+          <el-input v-if="editingHospital" v-model.trim="hospitalForm.name" maxlength="255" />
+          <el-autocomplete
+            v-else
+            :key="hospitalForm.regionId"
+            v-model="hospitalForm.name"
+            :fetch-suggestions="suggestHospitalName"
+            :trigger-on-focus="false"
+            :disabled="!hospitalForm.regionId"
+            maxlength="255"
             style="width: 100%"
-            @change="onHospitalFormCountryChange"
           >
+            <template #default="{ item }">{{ formatHospitalDisplayName(item) }} ({{ item.code }})</template>
+          </el-autocomplete>
+        </el-form-item>
+        <el-form-item :label="$t('devices.country')" prop="countryCode" :rules="[{ required: true, message: t('devices.rules.countryRequired'), trigger: 'change' }]">
+          <el-input v-if="editingHospital" :model-value="editingHospital.country?.name || editingHospital.countryCode" readonly />
+          <el-select v-else v-model="hospitalForm.countryCode" :placeholder="$t('devices.selectCountry')" filterable style="width: 100%" @change="onHospitalFormCountryChange">
             <el-option
               v-for="item in countryOptions"
-              :key="item.country_code"
+              :key="item.code"
               :label="getCountryOptionLabel(item)"
-              :value="item.country_code"
+              :value="item.code"
             />
           </el-select>
         </el-form-item>
-        <el-form-item :label="$t('devices.region')" prop="region_code" :rules="hospitalRegionRules">
+        <el-form-item :label="$t('devices.region')" prop="regionId" :rules="hospitalRegionRules">
+          <el-input v-if="editingHospital" :model-value="editingHospital.region?.name || editingHospital.regionCode" readonly />
           <el-select
-            v-model="hospitalForm.region_code"
-            clearable
+            v-else
+            v-model="hospitalForm.regionId"
             filterable
             :placeholder="$t('devices.selectRegion')"
             style="width: 100%"
-            :disabled="!hospitalForm.country_code || !isChinaCountry"
+            :disabled="!hospitalForm.countryCode"
+            :loading="hospitalFormRegionsLoading"
           >
-            <el-option v-for="item in hospitalFormRegionOptions" :key="item.region_code" :label="item.region_name || item.region_name_en || item.region_code" :value="item.region_code" />
+            <el-option v-for="item in hospitalFormRegionOptions" :key="item.id" :label="item.name || item.nameEn || item.code" :value="item.id" />
           </el-select>
-          <div v-if="hospitalForm.country_code && !isChinaCountry" style="font-size: 12px; color: #909399; margin-top: 4px;">
-            {{ $t('devices.regionNonChinaHint') }}
-          </div>
-        </el-form-item>
-        <el-form-item :label="$t('devices.status')">
-          <el-switch v-model="hospitalForm.status" :active-text="$t('devices.enabled')" :inactive-text="$t('devices.disabled')" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="showHospitalEdit=false">{{ $t('shared.cancel') }}</el-button>
-        <el-button type="primary" :loading="savingHospital" @click="saveHospital">{{ $t('shared.save') }}</el-button>
+        <el-button type="primary" :loading="savingHospital" :disabled="hospitalFormRegionsLoading" @click="saveHospital">{{ $t('shared.save') }}</el-button>
       </template>
     </el-dialog>
 
@@ -562,20 +581,18 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useDeleteConfirm } from '@/composables/useDeleteConfirm'
 import { Plus } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
+import DeviceKeyLookup from '@/components/DeviceKeyLookup.vue'
+import { DEVICE_KEY_FORMAT, keyRowCommand } from '@/utils/deviceKey.mjs'
 import api from '../api'
 import { useStore } from 'vuex'
 import { maskHospitalName } from '../utils/maskSensitiveData'
 import { getTableHeight } from '@/utils/tableHeight'
 import { notifyApiError } from '@/utils/apiError'
-import {
-  filterDeviceModelsBySeries,
-  deriveSeriesIdForDeviceModel
-} from '../utils/deviceModelSeries'
 
 export default {
   name: 'Devices',
   components: {
-    Plus
+    Plus, DeviceKeyLookup
   },
   setup() {
     const { t, locale } = useI18n()
@@ -609,16 +626,18 @@ export default {
     const hospitalFilterOptions = ref([])
     const hospitalFilterLoading = ref(false)
     const hospitalOptions = ref([])
+    const hospitalOptionsLoading = ref(false)
+    let hospitalOptionsSequence = 0
     const hospitalSearchMinLength = 2
     let searchTimer = null
     
-    // 分页节流和去重机制
-    const devicesLoading = ref(false)
-    const lastDevicesLoadAt = ref(0)
+    let devicesLoadSequence = 0
 
     // 设备型号相关
     const deviceModels = ref([])
     const deviceModelOptions = ref([])
+    const deviceModelOptionsLoading = ref(false)
+    let deviceModelOptionsSequence = 0
     const modelsLoading = ref(false)
     const modelPage = ref(1)
     const modelLimit = ref(20)
@@ -627,55 +646,51 @@ export default {
     const modelSeriesFilterId = ref(null)
     let modelSearchTimer = null
     const showModelEdit = ref(false)
-    const editingModel = ref(null)
     const savingModel = ref(false)
     const modelFormRef = ref(null)
     const deviceSeriesOptions = ref([])
-    const modelForm = reactive({ device_model: '', series_id: null, is_active: true })
+    const modelForm = reactive({ name: '', seriesId: null })
 
-    const getSeriesDisplayName = (item) => {
-      if (!item) return ''
-      return String(locale.value || '').startsWith('en')
-        ? (item.series_name_en || item.series_name_zh || item.series_code)
-        : (item.series_name_zh || item.series_name_en || item.series_code)
+    const getSeriesLabel = (code, nameZh, nameEn) => {
+      return locale.value.startsWith('en') ? (nameEn || nameZh || code) : (nameZh || nameEn || code)
     }
+    const getSeriesDisplayName = (series) => getSeriesLabel(series.code, series.nameZh, series.nameEn)
 
     const showEdit = ref(false)
     const activeTab = ref('basic')
     const editing = ref(null)
     const formRef = ref(null)
+    const deviceNumberSuffixCodes = ref([])
+    const deviceNumberSuffixesLoading = ref(false)
     const form = reactive({
-      device_id: '',
-      device_series_id: null,
-      device_model_id: null,
-      hospital_id: null,
-      country_code: '',
-      region_code: ''
+      number: '',
+      suffixCode: null,
+      seriesId: null,
+      deviceModelId: null,
+      hospitalId: null
     })
 
     const filteredDeviceModelOptions = computed(() => {
-      return filterDeviceModelsBySeries(deviceModelOptions.value, form.device_series_id)
+      return deviceModelOptions.value.filter(item => !form.seriesId || item.seriesId === form.seriesId)
     })
     const selectedFormDeviceModel = computed(() => (
-      deviceModelOptions.value.find(item => Number(item.id) === Number(form.device_model_id)) || null
+      deviceModelOptions.value.find(item => Number(item.id) === Number(form.deviceModelId)) || null
     ))
-
-    const isPositiveSeriesId = (value) => {
-      const num = Number(value)
-      return Number.isInteger(num) && num > 0
-    }
-
-    const resolveSeriesIdForEditRow = (row) => {
-      if (isPositiveSeriesId(row?.series_id)) {
-        return Number(row.series_id)
-      }
-      return deriveSeriesIdForDeviceModel(deviceModelOptions.value, row?.device_model)
-    }
-
-    const isSelectedModelCompatibleWithSeries = () => {
-      if (!form.device_model_id) return false
-      if (!isPositiveSeriesId(form.device_series_id)) return true
-      return filteredDeviceModelOptions.value.some(item => Number(item.id) === Number(form.device_model_id))
+    const deviceNumberDigits = computed(() => selectedFormDeviceModel.value?.numberDigits ?? 3)
+    const deviceNumberPrefix = computed(() => {
+      const modelName = selectedFormDeviceModel.value?.name
+      return modelName ? `${modelName}-` : ''
+    })
+    const validNumberPart = (value) => /^[0-9]+$/.test(value) && value.length <= deviceNumberDigits.value && Number(value) > 0
+    const deviceNumberPreview = computed(() => {
+      const number = form.number.trim()
+      if (!deviceNumberPrefix.value || !validNumberPart(number)) return ''
+      const suffix = form.suffixCode ? `-${form.suffixCode}` : ''
+      return `${deviceNumberPrefix.value}${number.padStart(deviceNumberDigits.value, '0')}${suffix}`
+    })
+    const formatDeviceModelOption = (item) => {
+      const seriesName = getSeriesLabel(item.series?.code, item.series?.nameZh, item.series?.nameEn)
+      return form.seriesId || !seriesName ? item.name : `${item.name} (${seriesName})`
     }
 
     // 医院管理
@@ -695,76 +710,53 @@ export default {
     const editingHospital = ref(null)
     const hospitalFormRef = ref(null)
     const hospitalFormRegionOptions = ref([])
-    const hospitalForm = reactive({
-      hospital_code: '',
-      code_suffix: '',
-      hospital_name_std: '',
-      country_code: '',
-      region_code: '',
-      status: true
-    })
-    const hospitalCodeChecking = ref(false)
-    const hospitalCodeDuplicate = ref(false)
+    const hospitalFormRegionsLoading = ref(false)
+    const savingHospitalStatus = ref(false)
+    const hospitalForm = reactive({ name: '', countryCode: '', regionId: null })
+    let hospitalFormRegionSequence = 0
 
     // 密钥管理相关
-    const deviceKeys = ref([])
     const editableKeys = ref([])
     const keysLoading = ref(false)
     const savingKey = ref(false)
+    const keyPage = ref(1)
+    const keyTotal = ref(0)
+    let keyLoadSequence = 0
+    watch(showEdit, open => {
+      if (!open) {
+        keyLoadSequence++
+        editableKeys.value = []
+      }
+    })
 
     const rules = computed(() => ({
-      device_id: [
-        { required: true, message: t('devices.rules.deviceIdRequired'), trigger: 'blur' },
-        { pattern: /^[0-9A-Za-z]+-[0-9A-Za-z]+$/, message: t('devices.rules.deviceIdPattern'), trigger: 'blur' }
-      ],
-      device_series_id: [
+      number: [{
+        required: true,
+        validator: (_, value, callback) => {
+          if (validNumberPart(String(value ?? '').trim())) callback()
+          else callback(new Error(t('devices.rules.deviceNumberPattern', { digits: deviceNumberDigits.value })))
+        },
+        trigger: 'blur'
+      }],
+      seriesId: [
         { required: true, message: t('devices.rules.seriesRequired'), trigger: 'change' }
       ],
-      device_model_id: [
+      deviceModelId: [
         { required: true, message: t('devices.rules.modelRequired'), trigger: 'change' }
       ]
     }))
-    const hospitalCodeRules = computed(() => [
-      { required: true, message: t('devices.rules.codeSuffixRequired'), trigger: 'blur' },
-      { pattern: /^\d{4}$/, message: t('devices.rules.codeSuffixPattern'), trigger: 'blur' }
-    ])
     const hospitalRegionRules = computed(() => {
-      if (hospitalForm.country_code === 'CN') {
-        return [{ required: true, message: t('devices.rules.regionRequiredChina'), trigger: 'change' }]
-      }
-      return []
-    })
-    const isChinaCountry = computed(() => hospitalForm.country_code === 'CN')
-    // 用于医院编号拼接的区域部分：只取纯区域编码，若 region_code 含国家前缀（如 CN-SC）或等于国家编码则去掉，避免编号里国家编码出现两次
-    const normalizedHospitalRegionCode = computed(() => {
-      const country = (hospitalForm.country_code || '').trim().toUpperCase()
-      if (!country) return ''
-      if (country !== 'CN') return 'XX'
-      let region = (hospitalForm.region_code || '').trim().toUpperCase()
-      if (!region) return ''
-      if (region === country) return 'XX'
-      if (region.startsWith(country + '-')) return region.slice(country.length + 1)
-      return region
-    })
-    const hospitalCodePrefix = computed(() => {
-      const country = (hospitalForm.country_code || '').trim().toUpperCase()
-      const region = normalizedHospitalRegionCode.value
-      if (!country) return t('devices.hospitalCodePrefixSelectCountry')
-      if (!region) return `${country}-${t('devices.hospitalCodePrefixSelectRegion')}`
-      return `${country}-${region}-`
+      if (editingHospital.value || !hospitalForm.countryCode) return []
+      return [{ required: true, message: t('devices.regionPlaceholder'), trigger: 'change' }]
     })
 
-    // 医院停用时在名称后追加停用后缀
     const formatHospitalDisplayName = (hospital) => {
-      if (!hospital || hospital.hospital_name_std == null) return ''
-      const name = String(hospital.hospital_name_std).trim()
-      const isDisabled = hospital.status === 0 || hospital.status === false
-      return isDisabled ? name + t('devices.hospitalNameDisabledSuffix') : name
+      return hospital.active === false ? hospital.name + t('devices.hospitalNameDisabledSuffix') : hospital.name
     }
 
     const parseKeyDateTime = (value) => {
       if (!value) return null
-      const d = new Date(String(value).replace('T', ' '))
+      const d = new Date(String(value).replace(' ', 'T'))
       return Number.isNaN(d.getTime()) ? null : d
     }
 
@@ -787,13 +779,11 @@ export default {
     // 验证密钥行数据
     const validateKeyRow = (row) => {
       const errors = {}
-      if (!row.key_value || row.key_value.trim() === '') {
+      const key = row.key_value.trim()
+      if (!row.id && !key) {
         errors.key_value = t('devices.rules.keyValueRequired')
-      } else {
-        const macRegex = /^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$/
-        if (!macRegex.test(row.key_value)) {
-          errors.key_value = t('devices.rules.deviceKeyMac')
-        }
+      } else if (key && !DEVICE_KEY_FORMAT.test(key)) {
+        errors.key_value = t('devices.rules.deviceKeyMac')
       }
       if (!row.valid_from_date) {
         errors.valid_from_date = t('devices.rules.validFromRequired')
@@ -819,47 +809,34 @@ export default {
       return errors
     }
 
-    const loadDevices = async (options = {}) => {
-      const silent = options && options.silent === true
-      const force = options && options.force === true
-      const now = Date.now()
-      if (!force && now - lastDevicesLoadAt.value < 2000) {
-        return
-      }
-      if (!force && devicesLoading.value) {
-        return
-      }
+    const loadDevices = async () => {
+      if (search.value.trim().length === 1) return
+      const sequence = ++devicesLoadSequence
+      loading.value = true
       try {
-        devicesLoading.value = true
-        loading.value = true
-        lastDevicesLoadAt.value = now
         const res = await api.devices.getList({
           page: page.value,
           limit: limit.value,
           search: search.value,
-          series_id: deviceSeriesFilterId.value || undefined,
-          country_code: countryCode.value || undefined,
-          region_code: regionCode.value || undefined,
-          hospital_id: hospitalId.value || undefined
+          seriesId: deviceSeriesFilterId.value || undefined,
+          countryCode: countryCode.value || undefined,
+          regionCode: regionCode.value || undefined,
+          hospitalId: hospitalId.value || undefined
         })
+        if (sequence !== devicesLoadSequence) return
         devices.value = res.data.devices || []
         total.value = res.data.total || 0
       } catch (error) {
-        if (!silent) {
-          ElMessage.error(t('devices.messages.loadFailed'))
-        } else {
-          console.warn('加载设备失败(已静默):', error?.message || error)
-        }
+        if (sequence === devicesLoadSequence) notifyApiError(error, t('devices.messages.loadFailed'))
       } finally {
-        devicesLoading.value = false
-        loading.value = false
+        if (sequence === devicesLoadSequence) loading.value = false
       }
     }
 
     const getCountryOptionLabel = (item) => {
       if (!item) return ''
-      const name = String(item.country_name || item.country_name_en || '').trim()
-      const code = String(item.country_code || '').trim()
+      const name = String(item.name || item.nameEn || '').trim()
+      const code = String(item.code || '').trim()
       if (name && code && name.toUpperCase() !== code.toUpperCase()) {
         return `${name} (${code})`
       }
@@ -869,7 +846,7 @@ export default {
     const loadCountryOptions = async () => {
       try {
         const res = await api.geo.getCountries()
-        countryOptions.value = res.data.countries || []
+        countryOptions.value = res.data.items
       } catch (error) {
         console.warn('加载国家字典失败:', error?.message || error)
       }
@@ -881,8 +858,8 @@ export default {
         return
       }
       try {
-        const res = await api.geo.getRegions({ country_code: country })
-        regionOptions.value = res.data.regions || []
+        const res = await api.geo.getRegions({ countryCode: country })
+        if (country === countryCode.value) regionOptions.value = res.data.items
       } catch (error) {
         console.warn('加载区域字典失败:', error?.message || error)
       }
@@ -902,81 +879,98 @@ export default {
       return t('devices.filterHospitalMinCharsNoData', { min: hospitalSearchMinLength })
     })
 
+    let hospitalFilterSequence = 0
     const remoteSearchHospitalsForFilter = async (keyword = '') => {
-      if (!countryCode.value) {
+      const sequence = ++hospitalFilterSequence
+      const country = countryCode.value
+      const region = regionCode.value
+      const query = keyword.trim()
+      if (!country || query.length < hospitalSearchMinLength) {
         hospitalFilterOptions.value = []
-        return
-      }
-      const trimmedKeyword = (keyword || '').trim()
-      if (trimmedKeyword.length < hospitalSearchMinLength) {
-        hospitalFilterOptions.value = []
+        hospitalFilterLoading.value = false
         return
       }
       hospitalFilterLoading.value = true
       try {
-        const res = await api.hospitals.getList({
-          page: 1,
-          limit: 50,
-          search: trimmedKeyword,
-          status: 1,
-          country_code: countryCode.value || undefined,
-          region_code: regionCode.value || undefined
-        })
-        hospitalFilterOptions.value = res.data.hospitals || []
+        const regionId = regionOptions.value.find(item => item.code === region)?.id
+        const { data } = await api.hospitals.suggest({ query, countryCode: country, regionId })
+        if (sequence === hospitalFilterSequence && country === countryCode.value && region === regionCode.value) {
+          hospitalFilterOptions.value = data.items
+        }
       } catch (error) {
-        console.warn('加载医院列表失败:', error?.message || error)
-        hospitalFilterOptions.value = []
+        if (sequence === hospitalFilterSequence) notifyApiError(error, t('devices.messages.loadHospitalsFailed'))
       } finally {
-        hospitalFilterLoading.value = false
+        if (sequence === hospitalFilterSequence) hospitalFilterLoading.value = false
       }
     }
 
     const remoteSearchHospitals = async (keyword = '') => {
+      const sequence = ++hospitalOptionsSequence
+      const query = keyword.trim()
+      if (query.length < hospitalSearchMinLength) {
+        hospitalOptionsLoading.value = false
+        hospitalOptions.value = hospitalOptions.value.filter(item => item.id === form.hospitalId)
+        return
+      }
+      hospitalOptionsLoading.value = true
       try {
-        const res = await api.hospitals.getList({
-          page: 1,
-          limit: 50,
-          search: keyword,
-          status: 1
-        })
-        hospitalOptions.value = res.data.hospitals || []
+        const { data } = await api.hospitals.suggest({ query })
+        if (sequence !== hospitalOptionsSequence) return
+        const selected = hospitalOptions.value.find(item => item.id === form.hospitalId)
+        hospitalOptions.value = selected && !data.items.some(item => item.id === selected.id) ? [selected, ...data.items] : data.items
       } catch (error) {
-        console.warn('加载医院列表失败:', error?.message || error)
+        if (sequence === hospitalOptionsSequence) notifyApiError(error, t('devices.messages.loadHospitalsFailed'))
+      } finally {
+        if (sequence === hospitalOptionsSequence) hospitalOptionsLoading.value = false
       }
     }
 
-    const selectedHospital = computed(() => {
-      if (!form.hospital_id) return null
-      return hospitalOptions.value.find(item => item.id === form.hospital_id) || null
-    })
-
-    const selectedHospitalCountryLabel = computed(() => {
-      const hospital = selectedHospital.value
-      if (!hospital?.country_code) return ''
-      const matched = countryOptions.value.find(item => item.country_code === hospital.country_code)
-      return getCountryOptionLabel(matched || {
-        country_code: hospital.country_code,
-        country_name: hospital.country_code
-      })
-    })
-
-    const selectedHospitalRegionLabel = computed(() => {
-      const hospital = selectedHospital.value
-      if (!hospital) return ''
-      return hospital.Region?.region_name
-        || hospital.region_name
-        || hospital.region_name_en
-        || hospital.region_code
-        || ''
-    })
-
-    const onCountryChange = async (value) => {
-      if (!value) {
-        regionCode.value = ''
+    let hospitalNameSequence = 0
+    const suggestHospitalName = async (keyword, callback) => {
+      const sequence = ++hospitalNameSequence
+      const query = keyword.trim()
+      const { countryCode, regionId } = hospitalForm
+      if (!regionId || query.length < hospitalSearchMinLength) {
+        callback([])
+        return
       }
-      await loadRegionOptions(value)
+      try {
+        const { data } = await api.hospitals.suggest({ query, countryCode, regionId, activeOnly: false })
+        if (sequence !== hospitalNameSequence) return
+        const matchesCurrentForm = showHospitalEdit.value && !editingHospital.value
+          && hospitalForm.countryCode === countryCode && hospitalForm.regionId === regionId
+          && hospitalForm.name.trim() === query
+        callback(matchesCurrentForm ? data.items.map(item => ({ ...item, value: item.name })) : [])
+      } catch (error) {
+        if (sequence === hospitalNameSequence) callback([])
+      }
+    }
+
+    const deviceHospitalOptions = computed(() => {
+      const device = editing.value
+      if (!device?.hospitalId || hospitalOptions.value.some(item => item.id === device.hospitalId)) return hospitalOptions.value
+      return [{
+        id: device.hospitalId,
+        name: device.hospitalName,
+        countryCode: device.countryCode,
+        regionCode: device.regionCode,
+        region: { name: device.regionName }
+      }, ...hospitalOptions.value]
+    })
+    const selectedHospital = computed(() => deviceHospitalOptions.value.find(item => item.id === form.hospitalId))
+    const selectedHospitalCountryLabel = computed(() => {
+      const code = selectedHospital.value?.countryCode
+      const country = countryOptions.value.find(item => item.code === code)
+      return country ? getCountryOptionLabel(country) : code || ''
+    })
+    const selectedHospitalRegionLabel = computed(() => selectedHospital.value?.region?.name || selectedHospital.value?.regionCode || '')
+
+    const onCountryChange = (value) => {
+      regionCode.value = ''
+      regionOptions.value = []
       hospitalId.value = null
       hospitalFilterOptions.value = []
+      loadRegionOptions(value)
       handleSearch()
     }
 
@@ -990,7 +984,7 @@ export default {
       hospitalId.value = null
       hospitalFilterOptions.value = []
       page.value = 1
-      loadDevices({ force: true })
+      loadDevices()
     }
 
     const handleSearch = () => {
@@ -999,75 +993,57 @@ export default {
       }
       searchTimer = setTimeout(() => {
         page.value = 1
-        loadDevices({ force: true })
+        loadDevices()
       }, 300)
     }
 
     const handleDeviceSizeChange = (newSize) => {
       limit.value = newSize
       page.value = 1
-      loadDevices({ force: true })
+      loadDevices()
     }
 
     const handleDeviceCurrentChange = (newPage) => {
       page.value = newPage
-      loadDevices({ force: true })
+      loadDevices()
+    }
+
+    const loadDeviceNumberSuffixes = async () => {
+      if (deviceNumberSuffixesLoading.value) return
+      deviceNumberSuffixesLoading.value = true
+      deviceNumberSuffixCodes.value = []
+      try {
+        const { data } = await api.devices.getNumberSuffixes()
+        deviceNumberSuffixCodes.value = data.suffixCodes || []
+        form.suffixCode = deviceNumberSuffixCodes.value[0] ?? null
+      } catch (error) {
+        notifyApiError(error, t('shared.messages.loadFailed'))
+      } finally {
+        deviceNumberSuffixesLoading.value = false
+      }
     }
 
     const openEdit = (row) => {
-      const applySeriesSelection = () => {
-        form.device_series_id = resolveSeriesIdForEditRow(row)
-      }
-
+      editing.value = row || null
+      Object.assign(form, {
+        number: '',
+        suffixCode: null,
+        seriesId: null,
+        deviceModelId: null,
+        hospitalId: row?.hospitalId ?? null
+      })
+      activeTab.value = 'basic'
+      editableKeys.value = []
+      hospitalOptions.value = []
+      remoteSearchHospitals()
       if (row) {
-        editing.value = row
-        Object.assign(form, {
-          device_id: row.device_id,
-          device_series_id: isPositiveSeriesId(row.series_id) ? Number(row.series_id) : null,
-          device_model_id: row.device_model_id || null,
-          hospital_id: row.hospital_id || null,
-          country_code: row.country_code || '',
-          region_code: row.region_code || ''
-        })
-        if (form.hospital_id && row.hospital_name && !hospitalOptions.value.some(item => item.id === form.hospital_id)) {
-          hospitalOptions.value = [
-            {
-              id: form.hospital_id,
-              hospital_name_std: row.hospital_name,
-              country_code: row.country_code || '',
-              region_code: row.region_code || '',
-              region_name: row.region_name || ''
-            },
-            ...hospitalOptions.value
-          ]
-        }
-        activeTab.value = 'basic'
-        // 加载密钥列表
-        loadDeviceKeys(row.device_id)
+        keyPage.value = 1
+        keyTotal.value = 0
+        loadDeviceKeys(row.id)
       } else {
-        editing.value = null
-        Object.assign(form, {
-          device_id: '',
-          device_series_id: null,
-          device_model_id: null,
-          hospital_id: null,
-          country_code: '',
-          region_code: ''
-        })
-        deviceKeys.value = []
-        activeTab.value = 'basic'
-      }
-      if (!deviceModelOptions.value.length) {
-        loadDeviceModelOptions().then(applySeriesSelection)
-      } else {
-        applySeriesSelection()
-      }
-      if (row?.device_model && !deviceModelOptions.value.some(item => Number(item.id) === Number(form.device_model_id))) {
-        deviceModelOptions.value = [{
-          id: form.device_model_id || null,
-          device_model: row.device_model,
-          series_id: form.device_series_id
-        }, ...deviceModelOptions.value]
+        deviceModelOptions.value = []
+        loadDeviceModelOptions()
+        loadDeviceNumberSuffixes()
       }
       showEdit.value = true
     }
@@ -1075,23 +1051,25 @@ export default {
     // 加载设备密钥列表
     const loadDeviceKeys = async (deviceId) => {
       if (!deviceId) return
+      const seq = ++keyLoadSequence
       keysLoading.value = true
       try {
-        const res = await api.devices.getKeys(deviceId)
-        deviceKeys.value = res.data.keys || []
-        // 转换为可编辑格式
-        editableKeys.value = deviceKeys.value.map(key => ({
-          ...key,
+        const { data } = await api.devices.getKeys(deviceId, { page: keyPage.value, limit: 20 })
+        if (seq !== keyLoadSequence) return
+        keyTotal.value = data.total
+        editableKeys.value = data.keys.map(key => ({
+          id: key.id, maskedKey: key.maskedKey, key_value: '',
+          valid_from_date: key.validFrom, valid_to_date: key.validTo,
+          description: key.description, priority: key.priority,
           editing: false,
-          originalData: { ...key },
           errors: {}
         }))
       } catch (error) {
+        if (seq !== keyLoadSequence) return
         ElMessage.error(t('devices.messages.loadKeysFailed'))
-        deviceKeys.value = []
         editableKeys.value = []
       } finally {
-        keysLoading.value = false
+        if (seq === keyLoadSequence) keysLoading.value = false
       }
     }
 
@@ -1127,8 +1105,10 @@ export default {
         ElMessage.warning(t('devices.messages.addKeyFirst'))
         return
       }
-      row.editing = true
       row.originalData = { ...row }
+      row.editing = true
+      row.valid_from_date = `${formatKeyDateTime(row.valid_from_date)}:00`
+      if (row.valid_to_date) row.valid_to_date = `${formatKeyDateTime(row.valid_to_date)}:00`
       row.errors = {}
     }
 
@@ -1137,6 +1117,7 @@ export default {
       if (row.id) {
         // 恢复原始数据
         Object.assign(row, row.originalData)
+        delete row.originalData
         row.editing = false
         row.errors = {}
       } else {
@@ -1146,40 +1127,39 @@ export default {
     }
 
     // 保存密钥行
-    const saveKeyRow = async (row, index) => {
+    const saveKeyRow = async (row) => {
       // 验证数据
       const errors = validateKeyRow(row)
       if (Object.keys(errors).length > 0) {
         row.errors = errors
-        ElMessage.error(t('devices.messages.validateFailed'))
+        ElMessage.error(Object.values(errors)[0])
         return
       }
 
       savingKey.value = true
+      const deviceId = editing.value.id
       try {
-        const keyData = {
-          key_value: row.key_value,
-          valid_from_date: row.valid_from_date,
-          valid_to_date: row.valid_to_date || null,
-          priority: row.priority || 0,
-          description: row.description || ''
-        }
-
+        const keyData = keyRowCommand(row)
         if (row.id) {
-          // 更新现有密钥
-          await api.devices.updateKey(row.id, keyData)
+          await api.devices.updateKey(deviceId, row.id, keyData)
           ElMessage.success(t('devices.messages.keySaved'))
-          // 重新加载密钥列表
-          await loadDeviceKeys(editing.value.device_id)
         } else {
-          // 创建新密钥
-          await api.devices.createKey(editing.value.device_id, keyData)
+          await api.devices.createKey(deviceId, keyData)
           ElMessage.success(t('devices.messages.keyAdded'))
-          // 重新加载密钥列表
-          await loadDeviceKeys(editing.value.device_id)
         }
+        row.key_value = ''
+        if (showEdit.value && editing.value?.id === deviceId) await loadDeviceKeys(deviceId)
       } catch (error) {
-        notifyApiError(error, t('devices.messages.keySaveFailed'))
+        const { code, conflictScope } = error.response?.data || {}
+        if (code === 'DEVICE_KEY_INTERVAL_OVERLAP') {
+          row.errors = { valid_from_date: t(conflictScope === 'otherDevice' ? 'devices.rules.keyAssignedElsewhere' : 'devices.rules.validRangeOverlap') }
+        } else if (code === 'DEVICE_KEY_INVALID') {
+          row.errors = { key_value: t('devices.rules.deviceKeyMac') }
+        } else {
+          notifyApiError(error, t('devices.messages.keySaveFailed'))
+          return
+        }
+        ElMessage.error(Object.values(row.errors)[0])
       } finally {
         savingKey.value = false
       }
@@ -1193,9 +1173,10 @@ export default {
       }
       try {
         await ElMessageBox.confirm(t('devices.messages.keyDeleteConfirm'), t('shared.messages.deleteConfirmTitle'), { type: 'warning' })
-        await api.devices.deleteKey(key.id)
+        await api.devices.deleteKey(editing.value.id, key.id)
         ElMessage.success(t('devices.messages.keyDeleted'))
-        await loadDeviceKeys(editing.value.device_id)
+        if (editableKeys.value.length === 1 && keyPage.value > 1) keyPage.value--
+        await loadDeviceKeys(editing.value.id)
       } catch (error) {
         if (error !== 'cancel') {
           notifyApiError(error, t('devices.messages.keyDeleteFailed'))
@@ -1204,32 +1185,29 @@ export default {
     }
 
     const save = async () => {
-      await formRef.value?.validate()
-      if (!form.device_model_id) {
-        ElMessage.error(t('devices.rules.modelRequired'))
-        return
-      }
-      if (!isSelectedModelCompatibleWithSeries()) {
-        ElMessage.error(t('devices.messages.deviceModelSeriesMismatch'))
-        return
-      }
+      if (saving.value) return
       saving.value = true
       try {
-        const payload = {
-          device_id: form.device_id,
-          device_model_id: form.device_model_id,
-          hospital_id: form.hospital_id || null,
-          series_id: isPositiveSeriesId(form.device_series_id) ? Number(form.device_series_id) : undefined
-        }
-        if (editing.value) {
-          await api.devices.update(editing.value.id, payload)
-          ElMessage.success(t('devices.messages.updateSuccess'))
+        const row = editing.value
+        if (!row && !(await formRef.value?.validate().catch(() => false))) return
+        const hospitalId = form.hospitalId || null
+        if (row) {
+          if (hospitalId !== row.hospitalId) {
+            await api.devices.updateHospital(row.id, hospitalId)
+            ElMessage.success(t('devices.messages.updateSuccess'))
+          }
         } else {
-          await api.devices.create(payload)
+          await api.devices.create({
+            seriesId: form.seriesId,
+            deviceModelId: form.deviceModelId,
+            number: form.number.trim(),
+            suffixCode: form.suffixCode,
+            hospitalId
+          })
           ElMessage.success(t('devices.messages.createSuccess'))
         }
         showEdit.value = false
-        await loadDevices({ force: true })
+        await loadDevices()
       } catch (e) {
         notifyApiError(e, t('devices.messages.saveFailed'))
       } finally {
@@ -1238,30 +1216,19 @@ export default {
     }
 
     const onDeviceSeriesChange = (value) => {
-      form.device_series_id = value
       const selected = selectedFormDeviceModel.value
-      if (!selected || Number(selected.series_id) !== Number(value)) {
-        form.device_model_id = null
+      if (!selected || Number(selected.seriesId) !== Number(value)) {
+        form.deviceModelId = null
       }
+      loadDeviceModelOptions()
     }
 
     const onDeviceModelChange = (value) => {
       const selected = deviceModelOptions.value.find(item => Number(item.id) === Number(value)) || null
-      if (selected && isPositiveSeriesId(selected.series_id)) {
-        form.device_series_id = Number(selected.series_id)
+      if (selected && Number(selected.seriesId) !== form.seriesId) {
+        form.seriesId = Number(selected.seriesId)
+        loadDeviceModelOptions()
       }
-    }
-
-    const onDeviceHospitalChange = (hospitalId) => {
-      if (!hospitalId) {
-        form.country_code = ''
-        form.region_code = ''
-        return
-      }
-      const selected = hospitalOptions.value.find(item => item.id === hospitalId)
-      if (!selected) return
-      form.country_code = selected.country_code || ''
-      form.region_code = selected.region_code || ''
     }
 
     // 使用删除确认 composable pattern
@@ -1278,7 +1245,7 @@ export default {
 
         await api.devices.delete(row.id)
         ElMessage.success(t('shared.messages.deleteSuccess'))
-        loadDevices({ force: true })
+        loadDevices()
       } catch (e) {
         notifyApiError(e, t('shared.messages.deleteFailed'))
       }
@@ -1294,34 +1261,41 @@ export default {
       }
     }
 
-    const loadDeviceModelOptions = async () => {
+    const loadDeviceModelOptions = async (keyword = '') => {
+      if (keyword.trim().length === 1) return
+      const sequence = ++deviceModelOptionsSequence
+      deviceModelOptionsLoading.value = true
       try {
         const res = await api.deviceModels.getList({
           page: 1,
-          limit: 1000,
-          includeInactive: 'true'
+          limit: 100,
+          search: keyword.trim(),
+          seriesId: form.seriesId || undefined,
+          includeInactive: false
         })
-        deviceModelOptions.value = (res.data.models || []).map(item => ({
-          id: item.id,
-          device_model: item.device_model,
-          series_id: item.series_id
-        }))
+        if (sequence !== deviceModelOptionsSequence) return
+        const models = res.data.items
+        const selected = selectedFormDeviceModel.value
+        deviceModelOptions.value = selected && !models.some(item => item.id === selected.id) ? [selected, ...models] : models
       } catch (e) {
-        console.error('加载设备型号下拉失败:', e)
+        if (sequence === deviceModelOptionsSequence) notifyApiError(e, t('devices.messages.loadModelsFailed'))
+      } finally {
+        if (sequence === deviceModelOptionsSequence) deviceModelOptionsLoading.value = false
       }
     }
 
     const loadDeviceModels = async () => {
+      if (modelSearch.value.trim().length === 1) return
       modelsLoading.value = true
       try {
         const res = await api.deviceModels.getList({ 
           page: modelPage.value, 
           limit: modelLimit.value, 
           search: modelSearch.value,
-          series_id: modelSeriesFilterId.value || undefined,
-          includeInactive: 'true' // 设备管理页面显示所有（包括停用的）
+          seriesId: modelSeriesFilterId.value || undefined,
+          includeInactive: true
         })
-        deviceModels.value = res.data.models || []
+        deviceModels.value = res.data.items
         modelTotal.value = res.data.total || 0
       } catch (e) {
         console.error('加载设备型号失败:', e)
@@ -1334,7 +1308,7 @@ export default {
     const loadDeviceSeriesOptions = async () => {
       try {
         const res = await api.deviceSeries.getList()
-        deviceSeriesOptions.value = res.data.series || []
+        deviceSeriesOptions.value = res.data.items
       } catch (e) {
         console.error('加载设备系列失败:', e)
         notifyApiError(e, t('devices.messages.loadSeriesFailed'))
@@ -1367,43 +1341,24 @@ export default {
       loadDeviceModels()
     }
 
-    const openModelEdit = (row) => {
-      if (row) {
-        editingModel.value = row
-        Object.assign(modelForm, {
-          device_model: row.device_model,
-          series_id: row.series_id ?? null,
-          is_active: row.is_active === 1 || row.is_active === true
-        })
-      } else {
-        editingModel.value = null
-        Object.assign(modelForm, { device_model: '', series_id: null, is_active: true })
-      }
+    const openModelCreate = () => {
+      Object.assign(modelForm, { name: '', seriesId: null })
       showModelEdit.value = true
     }
 
     const saveModel = async () => {
-      if (!modelFormRef.value) return
-      await modelFormRef.value.validate(async (valid) => {
-        if (!valid) return
-        savingModel.value = true
-        try {
-          if (editingModel.value) {
-            await api.deviceModels.update(editingModel.value.id, modelForm)
-            ElMessage.success(t('devices.messages.modelUpdateSuccess'))
-          } else {
-            await api.deviceModels.create(modelForm)
-            ElMessage.success(t('devices.messages.modelAddSuccess'))
-          }
-          showModelEdit.value = false
-          loadDeviceModels()
-          loadDeviceModelOptions()
-        } catch (e) {
-          console.warn('保存设备型号失败:', e?.response?.data?.message || e?.message || e)
-        } finally {
-          savingModel.value = false
-        }
-      })
+      if (savingModel.value || !(await modelFormRef.value?.validate().catch(() => false))) return
+      savingModel.value = true
+      try {
+        await api.deviceModels.create(modelForm)
+        ElMessage.success(t('devices.messages.modelAddSuccess'))
+        showModelEdit.value = false
+        await loadDeviceModels()
+      } catch (error) {
+        notifyApiError(error, t('shared.messages.operationFailed'))
+      } finally {
+        savingModel.value = false
+      }
     }
 
     const onDeleteModel = async (row) => {
@@ -1435,26 +1390,27 @@ export default {
 
     const onToggleModelStatus = async (row) => {
       try {
-        await api.deviceModels.update(row.id, { is_active: !row.is_active })
-        ElMessage.success(row.is_active ? t('devices.messages.modelUpdateSuccess') : t('devices.messages.modelUpdateSuccess'))
+        await api.deviceModels.setActive(row.id, !row.active)
+        ElMessage.success(t('devices.messages.modelUpdateSuccess'))
         loadDeviceModels()
         loadDeviceModelOptions()
       } catch (e) {
-        console.warn('切换设备型号状态失败:', e?.response?.data?.message || e?.message || e)
+        notifyApiError(e, t('shared.messages.operationFailed'))
       }
     }
 
     const loadHospitals = async () => {
+      if (hospitalSearch.value.trim().length === 1) return
       hospitalsLoading.value = true
       try {
         const res = await api.hospitals.getList({
           page: hospitalPage.value,
           limit: hospitalLimit.value,
           search: hospitalSearch.value,
-          country_code: hospitalCountryCode.value || undefined,
-          region_code: hospitalRegionCode.value || undefined
+          countryCode: hospitalCountryCode.value || undefined,
+          regionCode: hospitalRegionCode.value || undefined
         })
-        hospitals.value = res.data.hospitals || []
+        hospitals.value = res.data.items
         hospitalTotal.value = res.data.total || 0
       } catch (e) {
         notifyApiError(e, t('devices.messages.loadHospitalsFailed'))
@@ -1488,135 +1444,80 @@ export default {
         return
       }
       try {
-        const res = await api.geo.getRegions({ country_code: country })
-        hospitalRegionOptions.value = res.data.regions || []
+        const res = await api.geo.getRegions({ countryCode: country })
+        hospitalRegionOptions.value = res.data.items
       } catch (e) {
         console.warn('加载医院筛选区域失败:', e?.message || e)
       }
     }
 
-    const loadHospitalFormRegionOptions = async (country) => {
-      if (!country) {
-        hospitalFormRegionOptions.value = []
-        return
-      }
-      try {
-        const res = await api.geo.getRegions({ country_code: country })
-        hospitalFormRegionOptions.value = res.data.regions || []
-      } catch (e) {
-        console.warn('加载医院表单区域失败:', e?.message || e)
-      }
-    }
-
-    const openHospitalEdit = async (row) => {
-      if (row) {
-        editingHospital.value = row
-        const rawCode = String(row.hospital_code || '').trim().toUpperCase()
-        const codeParts = rawCode.split('-')
-        const parsedSuffix = codeParts.length >= 3 ? codeParts[2] : ''
-        Object.assign(hospitalForm, {
-          hospital_code: rawCode,
-          code_suffix: /^\d{4}$/.test(parsedSuffix) ? parsedSuffix : '',
-          hospital_name_std: row.hospital_name_std,
-          country_code: row.country_code,
-          region_code: row.region_code || '',
-          status: row.status === 1 || row.status === true
-        })
-      } else {
-        editingHospital.value = null
-        Object.assign(hospitalForm, {
-          hospital_code: '',
-          code_suffix: '',
-          hospital_name_std: '',
-          country_code: '',
-          region_code: '',
-          status: true
-        })
-      }
-      hospitalCodeDuplicate.value = false
-      await loadHospitalFormRegionOptions(hospitalForm.country_code)
+    const openHospitalEdit = (row) => {
+      editingHospital.value = row || null
+      Object.assign(hospitalForm, {
+        name: row?.name || '',
+        countryCode: row?.countryCode || '',
+        regionId: row?.regionId ?? null
+      })
+      hospitalFormRegionSequence++
+      hospitalFormRegionOptions.value = []
+      hospitalFormRegionsLoading.value = false
       showHospitalEdit.value = true
     }
 
-    const onHospitalFormCountryChange = async () => {
-      hospitalForm.region_code = ''
-      hospitalForm.code_suffix = ''
-      hospitalCodeDuplicate.value = false
-      await loadHospitalFormRegionOptions(hospitalForm.country_code)
-    }
-
-    const onHospitalCodeSuffixInput = (val) => {
-      hospitalForm.code_suffix = String(val || '').replace(/\D+/g, '').slice(0, 4)
-      hospitalCodeDuplicate.value = false
-    }
-
-    const buildHospitalCode = () => {
-      const country = String(hospitalForm.country_code || '').trim().toUpperCase()
-      const region = normalizedHospitalRegionCode.value
-      const suffix = String(hospitalForm.code_suffix || '').trim()
-      if (!country || !region || !/^\d{4}$/.test(suffix)) return ''
-      return `${country}-${region}-${suffix}`
-    }
-
-    const checkHospitalCodeDuplicate = async () => {
-      const fullCode = buildHospitalCode()
-      if (!fullCode) return false
-      hospitalCodeChecking.value = true
+    const onHospitalFormCountryChange = async (countryCode) => {
+      const sequence = ++hospitalFormRegionSequence
+      hospitalForm.regionId = null
+      hospitalFormRegionOptions.value = []
+      if (!countryCode) return
+      hospitalFormRegionsLoading.value = true
       try {
-        const res = await api.hospitals.getList({ page: 1, limit: 10, search: fullCode })
-        const hospitalsList = res?.data?.hospitals || []
-        hospitalCodeDuplicate.value = hospitalsList.some(item => {
-          if (editingHospital.value && item.id === editingHospital.value.id) return false
-          return String(item.hospital_code || '').toUpperCase() === fullCode
-        })
-      } catch (e) {
-        console.warn('检查医院编码重复失败:', e?.message || e)
-        hospitalCodeDuplicate.value = false
+        const { data } = await api.geo.getRegions({ countryCode })
+        if (sequence !== hospitalFormRegionSequence) return
+        hospitalFormRegionOptions.value = data.items
+        const undividedRegion = data.usesUndividedRegion ? data.items[0] : null
+        hospitalForm.regionId = undividedRegion?.id ?? null
+      } catch (error) {
+        if (sequence === hospitalFormRegionSequence) notifyApiError(error, t('shared.messages.loadFailed'))
       } finally {
-        hospitalCodeChecking.value = false
+        if (sequence === hospitalFormRegionSequence) hospitalFormRegionsLoading.value = false
       }
-      return hospitalCodeDuplicate.value
     }
 
     const saveHospital = async () => {
-      if (!hospitalFormRef.value) return
-      await hospitalFormRef.value.validate(async (valid) => {
-        if (!valid) return
-        hospitalForm.hospital_code = buildHospitalCode()
-        if (!hospitalForm.hospital_code) {
-          ElMessage.error(t('devices.messages.hospitalCodeRequired'))
-          return
-        }
-        if (await checkHospitalCodeDuplicate()) {
-          ElMessage.error(t('devices.messages.hospitalCodeExists'))
-          return
-        }
-        savingHospital.value = true
-        try {
-          const payload = {
-            hospital_code: hospitalForm.hospital_code,
-            hospital_name_std: hospitalForm.hospital_name_std,
-            country_code: hospitalForm.country_code,
-            region_code: isChinaCountry.value ? (hospitalForm.region_code || null) : null,
-            status: hospitalForm.status
-          }
-          if (editingHospital.value) {
-            await api.hospitals.update(editingHospital.value.id, payload)
+      if (savingHospital.value || !(await hospitalFormRef.value?.validate().catch(() => false))) return
+      savingHospital.value = true
+      try {
+        const current = editingHospital.value
+        if (current) {
+          if (hospitalForm.name !== current.name) {
+            await api.hospitals.rename(current.id, hospitalForm.name)
             ElMessage.success(t('devices.messages.hospitalUpdateSuccess'))
-          } else {
-            await api.hospitals.create(payload)
-            ElMessage.success(t('devices.messages.hospitalCreateSuccess'))
           }
-          showHospitalEdit.value = false
-          await loadHospitals()
-          await remoteSearchHospitals('')
-        } catch (e) {
-          // 错误提示由 axios 全局响应拦截器统一处理，避免重复弹窗
-          console.warn('保存医院失败:', e?.response?.data?.message || e?.message || e)
-        } finally {
-          savingHospital.value = false
+        } else {
+          const { data } = await api.hospitals.resolveOrCreate(hospitalForm)
+          ElMessage.success(t(data.created ? 'devices.messages.hospitalCreateSuccess' : 'devices.hospitalAlreadyExists'))
         }
-      })
+        showHospitalEdit.value = false
+        await loadHospitals()
+      } catch (error) {
+        notifyApiError(error, t('shared.messages.operationFailed'))
+      } finally {
+        savingHospital.value = false
+      }
+    }
+
+    const onToggleHospitalStatus = async (row) => {
+      if (savingHospitalStatus.value) return
+      savingHospitalStatus.value = true
+      try {
+        await api.hospitals.setActive(row.id, !row.active)
+        ElMessage.success(t('devices.messages.hospitalUpdateSuccess'))
+        await loadHospitals()
+      } catch (error) {
+        notifyApiError(error, t('shared.messages.operationFailed'))
+      } finally {
+        savingHospitalStatus.value = false
+      }
     }
 
     const onDeleteHospital = async (row) => {
@@ -1629,7 +1530,6 @@ export default {
         await api.hospitals.delete(row.id)
         ElMessage.success(t('shared.messages.deleteSuccess'))
         await loadHospitals()
-        await remoteSearchHospitals('')
       } catch (e) {
         if (e !== 'cancel') {
           notifyApiError(e, t('shared.messages.deleteFailed'))
@@ -1656,8 +1556,7 @@ export default {
     })
 
     onMounted(() => {
-      loadDevices({ force: true })
-      loadDeviceModelOptions()
+      loadDevices()
       loadDeviceSeriesOptions()
       loadCountryOptions()
       // 如果默认Tab是设备型号，加载设备型号列表
@@ -1688,9 +1587,17 @@ export default {
       hospitalFilterPlaceholder,
       hospitalFilterNoDataText,
       hospitalOptions,
+      hospitalOptionsLoading,
+      deviceHospitalOptions,
       selectedHospitalCountryLabel,
       selectedHospitalRegionLabel,
       filteredDeviceModelOptions,
+      formatDeviceModelOption,
+      deviceNumberPrefix,
+      deviceNumberPreview,
+      deviceNumberSuffixCodes,
+      deviceNumberSuffixesLoading,
+      loadDeviceNumberSuffixes,
       loading,
       saving,
       showEdit,
@@ -1698,18 +1605,14 @@ export default {
       editing,
       form,
       rules,
-      hospitalCodeRules,
       hospitalRegionRules,
-      isChinaCountry,
-      hospitalCodePrefix,
       formatHospitalDisplayName,
-      hospitalCodeChecking,
-      hospitalCodeDuplicate,
       formRef,
       canEdit,
       // 设备型号
       deviceModels,
-      deviceModelOptions,
+      deviceModelOptionsLoading,
+      loadDeviceModelOptions,
       modelsLoading,
       modelPage,
       modelLimit,
@@ -1717,11 +1620,11 @@ export default {
       modelSearch,
       modelSeriesFilterId,
       showModelEdit,
-      editingModel,
       savingModel,
       modelFormRef,
       deviceSeriesOptions,
       getSeriesDisplayName,
+      getSeriesLabel,
       modelForm,
       formatDate,
       formatKeyDateTime,
@@ -1731,7 +1634,7 @@ export default {
       handleModelSeriesFilterChange,
       handleModelSizeChange,
       handleModelCurrentChange,
-      openModelEdit,
+      openModelCreate,
       saveModel,
       onDeleteModel,
       onToggleModelStatus,
@@ -1750,9 +1653,11 @@ export default {
       hospitalFormRef,
       hospitalForm,
       hospitalFormRegionOptions,
+      hospitalFormRegionsLoading,
+      savingHospitalStatus,
       hasDeviceReadPermission,
       maskHospitalName,
-      deviceKeys,
+      keyPage, keyTotal,
       editableKeys,
       keysLoading,
       savingKey,
@@ -1772,7 +1677,7 @@ export default {
       remoteSearchHospitalsForFilter,
       remoteSearchHospitals,
       onDeviceSeriesChange,
-      onDeviceHospitalChange,
+      onDeviceModelChange,
       onCountryChange,
       onRegionChange,
       handleHospitalSearch,
@@ -1780,10 +1685,10 @@ export default {
       handleHospitalCurrentChange,
       openHospitalEdit,
       onHospitalFormCountryChange,
-      onHospitalCodeSuffixInput,
-      checkHospitalCodeDuplicate,
+      suggestHospitalName,
       saveHospital,
       onDeleteHospital,
+      onToggleHospitalStatus,
       addNewKeyRow,
       editKeyRow,
       cancelEditKey,

@@ -605,12 +605,8 @@ export default {
       if (equipmentModelOptions.value.length > 0) return
       equipmentModelLoading.value = true
       try {
-        const resp = await api.deviceModels.getList()
-        const models = resp.data?.models || []
-        equipmentModelOptions.value = models.map((m) => ({
-          value: m.device_model || m.model || m.id,
-          label: `${m.device_model || m.model || m.id}${m.hospital ? ` (${m.hospital})` : ''}`
-        }))
+        const { data } = await api.deviceModels.getList({ limit: 100 })
+        equipmentModelOptions.value = data.items.map(model => ({ value: model.name, label: model.name }))
       } catch (e) {
         console.error('Failed to load equipment models:', e)
       } finally {

@@ -5,6 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { normalizeMacAddress, validateMacAddress, maskDeviceKeys } = require('./deviceKeyFormat');
 
 // 支持的编码格式
 const SUPPORTED_ENCODINGS = ['utf8', 'gbk', 'gb2312', 'latin1'];
@@ -20,22 +21,20 @@ const MAC_ADDRESS_REGEX = /([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})/g;
 function extractMacFromSystemInfo(filePath) {
   try {
     if (!filePath || !fs.existsSync(filePath)) {
-      console.log(`SystemInfo文件不存在: ${filePath}`);
+      console.log('SystemInfo文件不存在');
       return null;
     }
 
     // 尝试多种编码格式读取文件
     let content = null;
-    let usedEncoding = null;
 
     for (const encoding of SUPPORTED_ENCODINGS) {
       try {
         content = fs.readFileSync(filePath, encoding);
-        usedEncoding = encoding;
         console.log(`成功使用 ${encoding} 编码读取SystemInfo文件`);
         break;
       } catch (error) {
-        console.log(`使用 ${encoding} 编码读取失败: ${error.message}`);
+        console.log(`使用 ${encoding} 编码读取失败: ${maskDeviceKeys(error.message)}`);
         continue;
       }
     }
@@ -50,15 +49,13 @@ function extractMacFromSystemInfo(filePath) {
     
     if (matches && matches.length > 0) {
       // 返回第一个匹配的MAC地址，转换为标准格式
-      const macAddress = matches[0].replace(/:/g, '-');
-      console.log(`从systeminfo.txt提取到MAC地址: ${macAddress} (使用编码: ${usedEncoding})`);
-      return macAddress;
+      return normalizeMacAddress(matches[0]);
     }
 
     console.log('SystemInfo文件中未找到有效的MAC地址格式');
     return null;
   } catch (error) {
-    console.error('解析systeminfo.txt失败:', error);
+    console.error('解析systeminfo.txt失败:', maskDeviceKeys(error.message));
     return null;
   }
 }
@@ -79,7 +76,7 @@ function findSystemInfoFile(startPath) {
     const systemInfoPath = path.join(currentDir, 'systeminfo.txt');
     
     if (fs.existsSync(systemInfoPath)) {
-      console.log(`在当前目录找到systeminfo.txt: ${systemInfoPath}`);
+      console.log('在当前目录找到systeminfo.txt');
       return systemInfoPath;
     }
     
@@ -88,14 +85,14 @@ function findSystemInfoFile(startPath) {
     const parentSystemInfoPath = path.join(parentDir, 'systeminfo.txt');
     
     if (fs.existsSync(parentSystemInfoPath)) {
-      console.log(`在上级目录找到systeminfo.txt: ${parentSystemInfoPath}`);
+      console.log('在上级目录找到systeminfo.txt');
       return parentSystemInfoPath;
     }
     
-    console.log(`未找到systeminfo.txt文件，搜索路径: ${startPath}`);
+    console.log('未找到systeminfo.txt文件');
     return null;
   } catch (error) {
-    console.error('查找systeminfo.txt失败:', error);
+    console.error('查找systeminfo.txt失败:', maskDeviceKeys(error.message));
     return null;
   }
 }
@@ -130,7 +127,7 @@ function findSystemInfoFileRecursive(startPath, maxDepth = 3) {
     for (const searchPath of searchPaths) {
       const systemInfoPath = path.join(searchPath, 'systeminfo.txt');
       if (fs.existsSync(systemInfoPath)) {
-        console.log(`递归搜索找到systeminfo.txt: ${systemInfoPath}`);
+        console.log('递归搜索找到systeminfo.txt');
         return systemInfoPath;
       }
     }
@@ -138,38 +135,9 @@ function findSystemInfoFileRecursive(startPath, maxDepth = 3) {
     console.log(`递归搜索未找到systeminfo.txt文件，搜索深度: ${maxDepth}`);
     return null;
   } catch (error) {
-    console.error('递归搜索systeminfo.txt失败:', error);
+    console.error('递归搜索systeminfo.txt失败:', maskDeviceKeys(error.message));
     return null;
   }
-}
-
-/**
- * 验证MAC地址格式
- * @param {string} macAddress - MAC地址
- * @returns {boolean} - 是否有效
- */
-function validateMacAddress(macAddress) {
-  if (!macAddress || typeof macAddress !== 'string') {
-    return false;
-  }
-  
-  // 支持两种格式：00-01-05-77-6a-09 和 00:01:05:77:6a:09
-  const macRegex = /^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$/;
-  return macRegex.test(macAddress);
-}
-
-/**
- * 标准化MAC地址格式
- * @param {string} macAddress - MAC地址
- * @returns {string} - 标准化后的MAC地址
- */
-function normalizeMacAddress(macAddress) {
-  if (!macAddress || typeof macAddress !== 'string') {
-    return '';
-  }
-  
-  // 统一转换为连字符格式
-  return macAddress.replace(/:/g, '-').toLowerCase();
 }
 
 /**
@@ -188,8 +156,7 @@ function extractAllMacAddresses(content) {
   }
 
   // 去重并标准化
-  const uniqueMacs = [...new Set(matches)].map(mac => normalizeMacAddress(mac));
-  return uniqueMacs;
+  return [...new Set(matches.map(normalizeMacAddress))];
 }
 
 /**

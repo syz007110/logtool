@@ -1,5 +1,6 @@
 const { buildMessageOutput } = require('./contracts');
 const { projectQueueResultToMessageDelta } = require('./messageDeltaProjection');
+const { redactKeyMetadata } = require('../../utils/deviceKeyFormat');
 
 function asObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -81,7 +82,7 @@ function projectQueueResultToMessageOutput(queueResult) {
     out.messageDelta = messageDelta;
   }
 
-  return out;
+  return redactKeyMetadata(out);
 }
 
 module.exports = {

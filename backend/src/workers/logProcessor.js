@@ -1,20 +1,19 @@
 const fs = require('fs');
-const path = require('path');
 const dayjs = require('dayjs');
 const { decryptLogContent, selectDecryptKeyByCascade } = require('../utils/decryptUtils');
 const { renderEntryExplanation, ensureCacheReady } = require('../services/logParsingService');
 const Log = require('../models/log');
 const ErrorCode = require('../models/error_code');
-const Device = require('../models/device');
+const { getLogSeriesIds } = require('../utils/deviceSeriesBinding');
+const { writeDecryptedLog, removeUnreferencedDecryptedLog } = require('../services/logFileStorage');
+const { maskDeviceKeys, normalizeMacAddress } = require('../utils/deviceKeyFormat');
 const errorCodeCache = require('../services/errorCodeCache');
 const { streamLogProcessor } = require('../utils/streamLogProcessor');
 const { getClickHouseClient } = require('../config/clickhouse');
 const { evictOldVersionsFromClickHouse } = require('./batchProcessor');
 const { writebackUserKeyFromUpload } = require('../services/deviceKeyService');
+const { taskAuditContext } = require('../audit/taskAuditContext');
 const { resolveWritebackLogTime } = require('../utils/logTimeExtractor');
-
-// 上传目录
-const UPLOAD_DIR = path.join(__dirname, '../../uploads/logs');
 
 /**
  * 处理日志文件的工作函数
@@ -35,7 +34,8 @@ async function processLogFile(job) {
   } = job.data;
 
   // 只记录关键信息
-  console.log(`[日志处理] 开始处理: ${originalName} (ID: ${logId})`);
+  const displayName = maskDeviceKeys(originalName || '');
+  console.log(`[日志处理] 开始处理: ${displayName} (ID: ${logId})`);
   
   // 验证文件路径
   if (!filePath) {
@@ -43,17 +43,14 @@ async function processLogFile(job) {
   }
 
   try {
-    const deviceRecord = deviceId
-      ? await Device.findOne({ where: { device_id: deviceId }, attributes: ['series_id'] })
-      : null;
-    const deviceSeriesId = deviceRecord?.series_id || null;
-
     // 更新任务进度
     await job.progress(10);
 
     // 获取当前日志版本（由上传阶段负责自增）
     const currentLog = await Log.findByPk(logId);
-    const currentVersion = currentLog ? (currentLog.version || 1) : 1;
+    if (!currentLog) throw new Error(`日志不存在: ${logId}`);
+    const deviceSeriesId = (await getLogSeriesIds([currentLog])).get(currentLog.id);
+    const currentVersion = currentLog.version || 1;
     console.log(`[日志处理] 当前日志版本: ${currentVersion}`);
 
     // 预加载故障码表/解析依赖
@@ -63,7 +60,7 @@ async function processLogFile(job) {
 
     // 检查文件是否存在
     if (!fs.existsSync(filePath)) {
-      console.warn(`文件不存在，跳过处理: ${filePath}`);
+      console.warn(`文件不存在，跳过处理: ${maskDeviceKeys(filePath)}`);
       // 更新日志状态为文件错误，但不抛出异常
       await Log.update(
         { status: 'file_error' },
@@ -89,11 +86,11 @@ async function processLogFile(job) {
       const websocketService = require('../services/websocketService');
       websocketService.pushLogStatusChange(deviceId, logId, 'decrypting', 'uploading');
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
 
     // 按瀑布选择最终解密密钥（库钥 → 用户钥 → 默认钥）
-    let selectedKey = decryptKey;
+    let selectedKey = normalizeMacAddress(decryptKey) || decryptKey;
     let selectedSource = 'legacy';
     if (useKeyCascade) {
       const selected = selectDecryptKeyByCascade({
@@ -103,11 +100,11 @@ async function processLogFile(job) {
       });
       selectedKey = selected.key;
       selectedSource = selected.source;
-      console.log(`[日志处理] 密钥瀑布结果: source=${selectedSource}, key=${selectedKey ? selectedKey.substring(0, 8) + '...' : 'null'}`);
+      console.log(`[日志处理] 密钥瀑布结果: source=${selectedSource}`);
     }
 
     if (!selectedKey) {
-      console.log(`[日志处理] 密钥瀑布失败，更新状态为解密失败: ${originalName}`);
+      console.log(`[日志处理] 密钥瀑布失败，更新状态为解密失败: ${displayName}`);
       await Log.update(
         { status: 'decrypt_failed' },
         { where: { id: logId } }
@@ -116,13 +113,13 @@ async function processLogFile(job) {
         const websocketService = require('../services/websocketService');
         websocketService.pushLogStatusChange(deviceId, logId, 'decrypt_failed', 'decrypting');
       } catch (wsError) {
-        console.warn('WebSocket 状态推送失败:', wsError.message);
+        console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
       }
       return;
     }
 
     // 解密日志内容 - 只记录关键信息
-    console.log(`[日志处理] 开始解密: ${originalName}`);
+    console.log(`[日志处理] 开始解密: ${displayName}`);
     const decryptedEntries = decryptLogContent(content, selectedKey);
     console.log(`[日志处理] 解密结果: ${decryptedEntries.length} 个日志条目`);
 
@@ -130,7 +127,7 @@ async function processLogFile(job) {
 
     // 如果解密失败（返回空数组），更新状态为解密失败并结束处理
     if (decryptedEntries.length === 0) {
-      console.log(`[日志处理] 解密失败，更新状态为解密失败: ${originalName}`);
+      console.log(`[日志处理] 解密失败，更新状态为解密失败: ${displayName}`);
       await Log.update(
         { status: 'decrypt_failed' },
         { where: { id: logId } }
@@ -141,7 +138,7 @@ async function processLogFile(job) {
         const websocketService = require('../services/websocketService');
         websocketService.pushLogStatusChange(deviceId, logId, 'decrypt_failed', 'decrypting');
       } catch (wsError) {
-        console.warn('WebSocket 状态推送失败:', wsError.message);
+        console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
       }
       
       // 返回失败结果，但不抛出错误
@@ -164,7 +161,7 @@ async function processLogFile(job) {
       const websocketService = require('../services/websocketService');
       websocketService.pushLogStatusChange(deviceId, logId, 'parsing', 'decrypting');
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
 
     // 选择处理方式：流式处理 vs 传统处理（支持 env 阈值）
@@ -259,7 +256,7 @@ async function processLogFile(job) {
 
       await job.progress(70);
 
-      console.log('释义查询和解析完成，示例:', entries[0]?.explanation);
+      console.log('释义查询和解析完成');
       console.log(`⏱️ 传统处理解析阶段耗时: ${Date.now() - t0}ms`);
       console.log(`准备插入 ${entries.length} 个日志条目到 ClickHouse`);
     
@@ -276,7 +273,7 @@ async function processLogFile(job) {
         }
         console.log('✅ 所有数据插入 ClickHouse 完成');
       } catch (insertError) {
-        console.error('❌ ClickHouse 插入失败:', insertError.message);
+        console.error('❌ ClickHouse 插入失败:', maskDeviceKeys(insertError.message));
         throw new Error(`数据库插入失败: ${insertError.message}`);
       }
     }
@@ -287,7 +284,7 @@ async function processLogFile(job) {
     try {
       await Log.update({ key_id: selectedKey }, { where: { id: logId } });
     } catch (e) {
-      console.warn('更新日志 key_id 失败（忽略）:', e.message);
+      console.warn('更新日志 key_id 失败（忽略）:', e.name);
     }
 
     // 仅当用户输入密钥在瀑布中胜出时，写回 device_keys（不再写 devices.device_key）
@@ -300,28 +297,16 @@ async function processLogFile(job) {
         });
         await writebackUserKeyFromUpload({
           deviceId,
+          deviceRefId: currentLog?.device_ref_id || null,
           keyValue: selectedKey,
-          logTime
+          logTime,
+          auditContext: taskAuditContext(uploaderId, job.data.requestId)
         });
       }
     } catch (e) {
-      console.warn('设备密钥自动写回失败（忽略，不影响日志处理）:', e.message);
+      console.warn('设备密钥自动写回失败（忽略，不影响日志处理）:', e.code || 'INTERNAL_ERROR');
     }
 
-    // 根据需求，解密后的文件应该保存到服务器磁盘
-    // 创建设备编号文件夹（如果设备编号存在）
-    let deviceFolder = UPLOAD_DIR;
-    if (deviceId) {
-      deviceFolder = path.join(UPLOAD_DIR, deviceId);
-      if (!fs.existsSync(deviceFolder)) {
-        fs.mkdirSync(deviceFolder, { recursive: true });
-      }
-    }
-    
-    // 生成解密后的文件名（与上传文件保持一致，.medbot -> .txt）
-    const decryptedFileName = originalName.replace('.medbot', '.txt');
-    const decryptedFilePath = path.join(deviceFolder, decryptedFileName);
-    
     // 生成解密后的文件内容，使用解析后的释义
     console.log('📝 生成解密文件内容...');
     const decryptedContent = entries.map(entry => {
@@ -330,7 +315,7 @@ async function processLogFile(job) {
     }).join('\n');
     
     // 保存解密后的文件
-    fs.writeFileSync(decryptedFilePath, decryptedContent, 'utf-8');
+    const decryptedFilePath = writeDecryptedLog(logId, decryptedContent);
 
     await job.progress(95);
 
@@ -341,12 +326,14 @@ async function processLogFile(job) {
       parse_time: new Date() // 设置解析时间
     }, { where: { id: logId } });
 
+    if (currentLog.decrypted_path !== decryptedFilePath) await removeUnreferencedDecryptedLog(currentLog.decrypted_path);
+
     // 版本淘汰：重复上传场景下，清理 ClickHouse 中该日志的旧版本，仅保留最近 N 个版本
     try {
       await evictOldVersionsFromClickHouse(logId, currentVersion, 2);
     } catch (e) {
       console.warn(
-        `[版本淘汰] 处理上传日志时清理旧版本失败: log_id=${logId}, version=${currentVersion}, 错误=${e.message}`
+        `[版本淘汰] 处理上传日志时清理旧版本失败: log_id=${logId}, version=${currentVersion}, 错误=${maskDeviceKeys(e.message)}`
       );
     }
     
@@ -355,20 +342,20 @@ async function processLogFile(job) {
       const websocketService = require('../services/websocketService');
       websocketService.pushLogStatusChange(deviceId, logId, 'parsed', 'parsing');
     } catch (wsError) {
-      console.warn('WebSocket 状态推送失败:', wsError.message);
+      console.warn('WebSocket 状态推送失败:', maskDeviceKeys(wsError.message));
     }
 
     // 只有手动上传的文件才删除原文件，自动上传的文件保留
     if (uploaderId !== null) {
       // 手动上传的文件（有uploaderId），删除临时文件
       fs.unlinkSync(filePath);
-      console.log(`[日志处理] 已删除手动上传的临时文件: ${originalName}`);
+      console.log(`[日志处理] 已删除手动上传的临时文件: ${displayName}`);
     } else {
       // 自动上传的文件（uploaderId为null），保留原文件
-      console.log(`[日志处理] 保留自动上传的原文件: ${originalName}`);
+      console.log(`[日志处理] 保留自动上传的原文件: ${displayName}`);
     }
     
-    console.log(`[日志处理] 处理完成: ${originalName}`);
+    console.log(`[日志处理] 处理完成: ${displayName}`);
 
     await job.progress(100);
 
@@ -381,8 +368,8 @@ async function processLogFile(job) {
 
   } catch (error) {
     // 简化的错误信息输出，只保留关键信息
-    console.error(`[日志处理] 处理失败: ${originalName}`);
-    console.error(`[日志处理] 错误: ${error.message}`);
+    console.error(`[日志处理] 处理失败: ${displayName}`);
+    console.error(`[日志处理] 错误: ${maskDeviceKeys(error.message)}`);
     
     // 根据错误类型提供具体的失败原因分析
     let failureStatus = 'failed';
@@ -417,7 +404,7 @@ async function processLogFile(job) {
     
     // 只在开发环境下输出详细错误信息
     if (process.env.NODE_ENV === 'development') {
-      console.error(`[日志处理] 详细错误:`, error.stack);
+      console.error(`[日志处理] 详细错误:`, maskDeviceKeys(error.stack || error.message));
     }
     
     // 更新日志状态为具体的失败类型
@@ -428,7 +415,7 @@ async function processLogFile(job) {
       );
       console.error(`✅ 已更新日志状态为 '${failureStatus}'`);
     } catch (updateError) {
-      console.error(`❌ 更新日志状态失败: ${updateError.message}`);
+      console.error(`❌ 更新日志状态失败: ${maskDeviceKeys(updateError.message)}`);
     }
     
     // 只有手动上传的文件才删除临时文件，自动上传的文件保留
@@ -436,16 +423,16 @@ async function processLogFile(job) {
       try {
         if (fs.existsSync(filePath)) {
           fs.unlinkSync(filePath);
-          console.error(`✅ 已删除手动上传的临时文件: ${filePath}`);
+          console.error(`✅ 已删除手动上传的临时文件: ${maskDeviceKeys(filePath)}`);
         }
       } catch (deleteError) {
-        console.error(`❌ 删除临时文件失败: ${deleteError.message}`);
+        console.error(`❌ 删除临时文件失败: ${maskDeviceKeys(deleteError.message)}`);
       }
     } else {
-      console.log(`[日志处理] 保留自动上传的原文件（处理失败）: ${originalName}`);
+      console.log(`[日志处理] 保留自动上传的原文件（处理失败）: ${displayName}`);
     }
     
-    throw error;
+    throw new Error(maskDeviceKeys(error.message));
   }
 }
 

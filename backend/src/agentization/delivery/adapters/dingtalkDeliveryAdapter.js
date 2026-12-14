@@ -1,4 +1,5 @@
 const { buildSystemMarkdownText, deliverDingtalkTextMessage } = require('../dingtalkOutboundService');
+const { maskDeviceKeys } = require('../../../utils/deviceKeyFormat');
 
 function supports(channelType) {
   return String(channelType || '').trim().toLowerCase() === 'dingtalk';
@@ -6,9 +7,9 @@ function supports(channelType) {
 
 function buildAssistantText(result, error) {
   if (error) {
-    return `处理失败: ${String(error?.message || error)}`;
+    return `处理失败: ${maskDeviceKeys(error?.message || error)}`;
   }
-  return String(result?.text || '').trim() || '已收到消息';
+  return maskDeviceKeys(result?.text).trim() || '已收到消息';
 }
 
 function normalizeSystemMessages(result) {
@@ -16,8 +17,8 @@ function normalizeSystemMessages(result) {
   return result.systemMessages
     .filter((item) => item && typeof item === 'object')
     .map((item) => ({
-      title: String(item.title || '').trim() || '系统提示',
-      text: String(item.text || '').trim(),
+      title: maskDeviceKeys(item.title).trim() || '系统提示',
+      text: maskDeviceKeys(item.text).trim(),
       presentation: String(item.presentation || '').trim().toLowerCase() || 'action_card'
     }))
     .filter((item) => item.text);
@@ -41,7 +42,7 @@ async function sendFinalResult({ context, taskId, result, error }) {
   }
 
   if (String(error?.code || '').trim().toUpperCase() === 'INSTANCE_INACTIVE') {
-    delivery = await deliverDingtalkTextMessage(request, buildSystemMarkdownText(String(error?.message || error), '会话状态变更'), {
+    delivery = await deliverDingtalkTextMessage(request, buildSystemMarkdownText(maskDeviceKeys(error?.message || error), '会话状态变更'), {
       messageType: 'markdown',
       title: '会话状态变更'
     });
@@ -52,7 +53,7 @@ async function sendFinalResult({ context, taskId, result, error }) {
   console.log('[agent-delivery] dingtalk deferred reply sent', {
     taskId: String(taskId || context?.taskRow?.task_id || ''),
     channel: delivery?.channel || 'unknown',
-    traceId: String(request?.traceId || '')
+    traceId: maskDeviceKeys(request?.traceId)
   });
   return delivery;
 }
@@ -61,7 +62,7 @@ async function sendFailure(input) {
   try {
     return await sendFinalResult(input);
   } catch (deliveryError) {
-    console.warn('[agent-delivery] dingtalk deferred reply failed:', deliveryError?.message || deliveryError);
+    console.warn('[agent-delivery] dingtalk deferred reply failed:', maskDeviceKeys(deliveryError?.message || deliveryError));
     return null;
   }
 }

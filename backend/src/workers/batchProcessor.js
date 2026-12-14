@@ -5,8 +5,9 @@ const { Op } = require('sequelize');
 
 const { ensureCacheReady, renderEntryExplanation } = require('../services/logParsingService');
 const Log = require('../models/log');
-const Device = require('../models/device');
-const DeviceSeriesDict = require('../models/device_series_dict');
+const { getLogSeriesIds, getLogSeriesCodes } = require('../utils/deviceSeriesBinding');
+const { maskDeviceKeys } = require('../utils/deviceKeyFormat');
+const { UPLOAD_DIR, writeDecryptedLog, removeUnreferencedDecryptedLog } = require('../services/logFileStorage');
 const websocketService = require('../services/websocketService');
 const { getClickHouseClient } = require('../config/clickhouse');
 const { buildAdvancedFilterExpression } = require('./batchAdvancedFilters');
@@ -41,41 +42,6 @@ function formatTimeForClickHouse(timeValue) {
   }
 
   return null;
-}
-
-const deviceSeriesCache = new Map();
-const deviceSeriesCodeCache = new Map();
-
-async function getDeviceSeriesId(deviceId) {
-  if (!deviceId) return null;
-  if (deviceSeriesCache.has(deviceId)) {
-    return deviceSeriesCache.get(deviceId);
-  }
-  const device = await Device.findOne({
-    where: { device_id: deviceId },
-    attributes: ['series_id']
-  });
-  const seriesId = device?.series_id || null;
-  deviceSeriesCache.set(deviceId, seriesId);
-  return seriesId;
-}
-
-async function getDeviceSeriesCode(deviceId) {
-  if (!deviceId) return null;
-  if (deviceSeriesCodeCache.has(deviceId)) {
-    return deviceSeriesCodeCache.get(deviceId);
-  }
-  const seriesId = await getDeviceSeriesId(deviceId);
-  if (!seriesId) {
-    deviceSeriesCodeCache.set(deviceId, null);
-    return null;
-  }
-  const series = await DeviceSeriesDict.findByPk(seriesId, {
-    attributes: ['series_code']
-  });
-  const seriesCode = String(series?.series_code || '').trim().toUpperCase() || null;
-  deviceSeriesCodeCache.set(deviceId, seriesCode);
-  return seriesCode;
 }
 
 function localizeExplanationPrefix(row, seriesCode, t) {
@@ -146,9 +112,6 @@ const formatEpochMsInOffset = (utcMs, offsetMinutes) => {
   return `${yy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
 };
 
-// 上传目录（与 logProcessor 中保持一致）
-const UPLOAD_DIR = path.join(__dirname, '../../uploads/logs');
-
 // 规范化 ClickHouse 查询返回的行结构：
 // - 普通 JSONEachRow: 直接返回对象 { log_id, timestamp, ... }
 // - 某些客户端 / stream 模式：可能包装为 { text: '{"log_id":...}' }
@@ -158,7 +121,7 @@ function normalizeChRow(row) {
     try {
       return JSON.parse(row.text);
     } catch (e) {
-      console.warn('[ClickHouse] 解析 text 字段失败:', e.message);
+      console.warn('[ClickHouse] 解析 text 字段失败:', maskDeviceKeys(e.message));
       return null;
     }
   }
@@ -212,7 +175,7 @@ async function evictOldVersionsFromClickHouse(logId, newVersion, keepLatestCount
   } catch (err) {
     // 不影响主流程，只记录警告日志
     console.warn(
-      `[版本淘汰] ClickHouse 清理旧版本失败: log_id=${logId}, newVersion=${newVersion}, 错误=${err.message}`
+      `[版本淘汰] ClickHouse 清理旧版本失败: log_id=${logId}, newVersion=${newVersion}, 错误=${maskDeviceKeys(err.message)}`
     );
   }
 }
@@ -244,7 +207,7 @@ async function batchReparseLogs(job) {
       if (!log) {
         throw new Error(`日志不存在: ${logId}`);
       }
-      const deviceSeriesId = await getDeviceSeriesId(log.device_id);
+      const deviceSeriesId = (await getLogSeriesIds([log])).get(log.id);
 
       // 拉取条目分批处理，避免占用过多内存
       const currentVersion = log.version || 1;
@@ -369,7 +332,7 @@ async function batchReparseLogs(job) {
           );
         }
       } catch (chError) {
-        console.error('ClickHouse reparse failed:', chError);
+        console.error('ClickHouse reparse failed:', maskDeviceKeys(chError.message));
         throw chError;
       }
 
@@ -388,19 +351,7 @@ async function batchReparseLogs(job) {
       }
 
       // 生成/更新解密文件
-      // 目标目录：按设备编号分文件夹（如果有 device_id）
-      let deviceFolder = UPLOAD_DIR;
-      if (log.device_id) {
-        deviceFolder = path.join(UPLOAD_DIR, log.device_id);
-        if (!fs.existsSync(deviceFolder)) {
-          fs.mkdirSync(deviceFolder, { recursive: true });
-        }
-      }
-
-      const decryptedFileName = (log.original_name || `log_${logId}`).replace('.medbot', '.txt');
-      const decryptedFilePath = path.join(deviceFolder, decryptedFileName);
-      const content = allLines.join('\n');
-      fs.writeFileSync(decryptedFilePath, content, 'utf-8');
+      const decryptedFilePath = writeDecryptedLog(log.id, allLines.join('\n'));
 
       // 更新日志状态与解密文件路径
       const oldStatus = log.status;
@@ -409,6 +360,8 @@ async function batchReparseLogs(job) {
         status: 'parsed',
         parse_time: new Date()
       }, { where: { id: logId } });
+
+      if (log.decrypted_path !== decryptedFilePath) await removeUnreferencedDecryptedLog(log.decrypted_path);
 
       if (log.device_id) {
         websocketService.pushLogStatusChange(log.device_id, log.id, 'parsed', oldStatus);
@@ -433,7 +386,7 @@ async function batchReparseLogs(job) {
       } catch (_) { }
 
       result.success = false;
-      result.error = err && err.message ? err.message : String(err);
+      result.error = maskDeviceKeys(err?.message || err);
       summary.failed++;
       summary.results.push(result);
     }
@@ -443,7 +396,7 @@ async function batchReparseLogs(job) {
 }
 
 // 从 ClickHouse 构建解密内容（用于批量下载）
-async function buildDecryptedContentFromClickHouse(logId, version, { language = 'zh', deviceId = '' } = {}) {
+async function buildDecryptedContentFromClickHouse(logId, version, { language = 'zh', seriesCode } = {}) {
   const client = getClickHouseClient();
   const result = await client.query({
     query: `
@@ -470,7 +423,6 @@ async function buildDecryptedContentFromClickHouse(logId, version, { language = 
   if (!rows || rows.length === 0) return '';
 
   const t = getAgentFixedT(resolveAgentLng(language));
-  const seriesCode = await getDeviceSeriesCode(deviceId);
 
   const lines = rows.map(entry => {
     const localTs = dayjs(entry.timestamp).format('YYYY-MM-DD HH:mm:ss');
@@ -546,11 +498,11 @@ async function processBatchDownload(job) {
   });
 
   output.on('close', () => {
-    console.log(`[批量下载] ZIP文件创建完成: ${zipFilePath}, 大小: ${archive.pointer()} bytes`);
+    console.log(`[批量下载] ZIP文件创建完成，大小: ${archive.pointer()} bytes`);
   });
 
   archive.on('error', (err) => {
-    console.error(`[批量下载] ZIP归档错误:`, err);
+    console.error('[批量下载] ZIP归档错误:', maskDeviceKeys(err.message));
     throw err;
   });
 
@@ -560,6 +512,8 @@ async function processBatchDownload(job) {
 
   // 添加文件到ZIP
   const totalLogs = logs.length;
+  const seriesCodes = await getLogSeriesCodes(logs);
+  const archivePaths = new Set();
   let processedCount = 0;
   const errors = [];
 
@@ -573,16 +527,18 @@ async function processBatchDownload(job) {
       const version = Number.isInteger(log.version) ? log.version : 1;
       fileContent = await buildDecryptedContentFromClickHouse(log.id, version, {
         language,
-        deviceId: log.device_id || ''
+        seriesCode: seriesCodes.get(log.id)
       });
       if (fileContent) {
-        fileName = log.original_name.replace('.medbot', '_decrypted.txt');
+        fileName = maskDeviceKeys(path.basename(log.original_name)).replace(/\.medbot$/i, '_decrypted.txt');
       }
 
       if (fileContent) {
         // 在ZIP中创建子目录，按设备编号分组
-        const deviceDir = log.device_id || 'unknown';
-        const zipPath = `${deviceDir}/${fileName}`;
+        const deviceDir = maskDeviceKeys(log.device_id || 'unknown');
+        let zipPath = `${deviceDir}/${fileName}`;
+        if (archivePaths.has(zipPath)) zipPath = `${deviceDir}/${log.id}/${fileName}`;
+        archivePaths.add(zipPath);
         archive.append(fileContent, { name: zipPath });
       }
 
@@ -592,11 +548,12 @@ async function processBatchDownload(job) {
       await job.progress(progress);
 
     } catch (error) {
-      console.error(`[批量下载] 处理日志 ${log.id} 时出错:`, error);
+      const reason = maskDeviceKeys(error.message);
+      console.error(`[批量下载] 处理日志 ${log.id} 时出错:`, reason);
       errors.push({
         logId: log.id,
-        filename: log.original_name,
-        error: error.message
+        filename: maskDeviceKeys(log.original_name),
+        error: reason
       });
       // 继续处理其他文件
     }
@@ -749,10 +706,6 @@ async function processExportCsv(job) {
 
   const advancedFilters = parseAdvancedFilters(filters);
   if (advancedFilters) {
-    console.log('[batch-advanced] filters payload:', JSON.stringify(advancedFilters));
-  }
-
-  if (advancedFilters) {
     const advancedWhereSql = buildAdvancedFilterExpression(advancedFilters, queryParams);
     if (advancedWhereSql) {
       conditions.push(advancedWhereSql);
@@ -784,7 +737,7 @@ async function processExportCsv(job) {
 
   // 查询并写入CSV
   const idToNameCache = new Map();
-  const idToDeviceIdCache = new Map();
+  const idToSeriesCode = new Map();
   const cacheLogNames = async (logIds) => {
     const uniqueIds = Array.from(new Set(
       (Array.isArray(logIds) ? logIds : [])
@@ -795,20 +748,18 @@ async function processExportCsv(job) {
 
     const logs = await Log.findAll({
       where: { id: { [Op.in]: uniqueIds } },
-      attributes: ['id', 'original_name', 'device_id']
+      attributes: ['id', 'original_name', 'device_id', 'device_ref_id']
     });
 
+    const codes = await getLogSeriesCodes(logs);
     for (const lg of logs) {
-      idToNameCache.set(Number(lg.id), lg?.original_name || '');
-      idToDeviceIdCache.set(Number(lg.id), lg?.device_id || '');
+      idToNameCache.set(Number(lg.id), maskDeviceKeys(lg.original_name));
+      idToSeriesCode.set(Number(lg.id), codes.get(Number(lg.id)));
     }
     // 确保未查到的 id 不会重复触发数据库查询
     for (const id of uniqueIds) {
       if (!idToNameCache.has(id)) {
         idToNameCache.set(id, '');
-      }
-      if (!idToDeviceIdCache.has(id)) {
-        idToDeviceIdCache.set(id, '');
       }
     }
   };
@@ -879,10 +830,9 @@ async function processExportCsv(job) {
 
     for (const row of rows) {
       const logName = idToNameCache.get(Number(row.log_id)) || '';
-      const deviceId = idToDeviceIdCache.get(Number(row.log_id)) || '';
       const utcMs = parseNaiveDateTimeToUtcMs(row.timestamp);
       const localTs = formatEpochMsInOffset(utcMs, displayOffsetMinutes) || String(row.timestamp || '');
-      const seriesCode = await getDeviceSeriesCode(deviceId);
+      const seriesCode = idToSeriesCode.get(Number(row.log_id));
       const localizedExplanation = localizeExplanationPrefix(row, seriesCode, t);
       const line = [
         csvEscape(logName),
@@ -982,7 +932,6 @@ module.exports = {
     };
 
     tryRemoveFile(path.join(UPLOAD_DIR, log.filename || ''));
-    tryRemoveFile(log.decrypted_path);
 
     // 删除条目与日志记录
     try {
@@ -994,6 +943,7 @@ module.exports = {
     } catch (_) { }
 
     await Log.destroy({ where: { id: log.id } });
+    if (await removeUnreferencedDecryptedLog(log.decrypted_path)) result.removedFiles.push(log.decrypted_path);
 
     // 推送状态变化
     if (deviceId) {
@@ -1036,7 +986,7 @@ module.exports = {
         if (res.success) summary.succeeded++; else summary.failed++;
       } catch (err) {
         summary.failed++;
-        summary.results.push({ logId: id, success: false, error: err && err.message ? err.message : String(err) });
+        summary.results.push({ logId: id, success: false, error: maskDeviceKeys(err?.message || err) });
       }
     }
 
@@ -1057,7 +1007,7 @@ module.exports = {
       if (!log) {
         throw new Error(`日志不存在: ${logId}`);
       }
-      const deviceSeriesId = await getDeviceSeriesId(log.device_id);
+      const deviceSeriesId = (await getLogSeriesIds([log])).get(log.id);
 
       // 分批读取并更新 explanation
       const currentVersion = log.version || 1;
@@ -1179,7 +1129,7 @@ module.exports = {
           );
         }
       } catch (chError) {
-        console.error('ClickHouse reparse failed:', chError);
+        console.error('ClickHouse reparse failed:', maskDeviceKeys(chError.message));
         throw chError;
       }
 
@@ -1195,16 +1145,7 @@ module.exports = {
       }
 
       // 写解密文件
-      let deviceFolder = UPLOAD_DIR;
-      if (log.device_id) {
-        deviceFolder = path.join(UPLOAD_DIR, log.device_id);
-        if (!fs.existsSync(deviceFolder)) {
-          fs.mkdirSync(deviceFolder, { recursive: true });
-        }
-      }
-      const decryptedFileName = (log.original_name || `log_${logId}`).replace('.medbot', '.txt');
-      const decryptedFilePath = path.join(deviceFolder, decryptedFileName);
-      fs.writeFileSync(decryptedFilePath, allLines.join('\n'), 'utf-8');
+      const decryptedFilePath = writeDecryptedLog(log.id, allLines.join('\n'));
 
       // 更新日志状态
       const oldStatus = log.status;
@@ -1213,6 +1154,7 @@ module.exports = {
         status: 'parsed',
         parse_time: new Date()
       }, { where: { id: logId } });
+      if (log.decrypted_path !== decryptedFilePath) await removeUnreferencedDecryptedLog(log.decrypted_path);
       if (log.device_id) {
         websocketService.pushLogStatusChange(log.device_id, log.id, 'parsed', oldStatus);
       }
@@ -1234,7 +1176,7 @@ module.exports = {
       } catch (_) { }
 
       result.success = false;
-      result.error = err && err.message ? err.message : String(err);
+      result.error = maskDeviceKeys(err?.message || err);
       return result;
     }
   }

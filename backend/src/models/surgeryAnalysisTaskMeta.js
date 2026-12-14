@@ -20,6 +20,11 @@ const SurgeryAnalysisTaskMeta = postgresqlSequelize.define('SurgeryAnalysisTaskM
     type: DataTypes.TEXT,
     allowNull: false
   },
+  device_ref_id: {
+    type: DataTypes.BIGINT,
+    allowNull: true,
+    comment: '关联的设备内部主键（MySQL devices.id）'
+  },
   source_log_ids: {
     type: DataTypes.ARRAY(DataTypes.INTEGER),
     allowNull: false,
@@ -68,22 +73,10 @@ const SurgeryAnalysisTaskMeta = postgresqlSequelize.define('SurgeryAnalysisTaskM
   indexes: [
     { unique: true, fields: ['queue_job_id'] },
     { fields: ['device_id', 'status'] },
+    { fields: ['device_ref_id', 'status'] },
     { fields: ['request_id'] },
     { fields: ['updated_at'] }
   ]
 });
-
-let ensureTablePromise = null;
-async function ensureTable() {
-  if (!ensureTablePromise) {
-    ensureTablePromise = SurgeryAnalysisTaskMeta.sync({ alter: false }).catch((error) => {
-      ensureTablePromise = null;
-      throw error;
-    });
-  }
-  return ensureTablePromise;
-}
-
-SurgeryAnalysisTaskMeta.ensureTable = ensureTable;
 
 module.exports = SurgeryAnalysisTaskMeta;

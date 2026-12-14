@@ -28,6 +28,11 @@ const Surgery = postgresqlSequelize.define('Surgery', {
     allowNull: true,
     comment: '关联的设备编号'
   },
+  device_ref_id: {
+    type: DataTypes.BIGINT,
+    allowNull: true,
+    comment: '关联的设备内部主键（MySQL devices.id）'
+  },
   // 起止日志条目ID范围（用于快速查看手术涉及的日志）
   log_entry_start_id: {
     type: DataTypes.INTEGER,
@@ -121,6 +126,9 @@ const Surgery = postgresqlSequelize.define('Surgery', {
     },
     {
       fields: ['device_id']
+    },
+    {
+      fields: ['device_ref_id']
     }
   ]
 });

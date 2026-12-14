@@ -1,198 +1,92 @@
-const { getKeyForDeviceAndDate, findDeviceIdByKeyValue } = require('./deviceKeyService');
-const { resolveDeviceBindingByDeviceId } = require('./logUploadService');
+const { lookupDeviceByKey, hasKeysAtHours, floorToHour } = require('./deviceKeyService');
+const { deviceResolutionService } = require('./deviceResolutionService');
 const { extractTimeFromFileName } = require('../utils/logTimeExtractor');
-const { validateMacAddress, normalizeMacAddress } = require('../utils/systemInfoParser');
-const {
-  normalizeName,
-  resolveNextAction,
-  buildSummaryMessage
-} = require('./attachmentScanHelper');
-
-function normalizeNullablePositiveInt(value) {
-  if (value === undefined || value === null || String(value).trim() === '') return null;
-  const num = Number(value);
-  return Number.isInteger(num) && num > 0 ? num : null;
-}
+const { validateMacAddress } = require('../utils/deviceKeyFormat');
+const { normalizeName, resolveNextAction, buildSummaryMessage } = require('./attachmentScanHelper');
+const { readScanKey } = require('./attachmentScanKey');
 
 function normalizePreparedFiles(files = []) {
-  return (Array.isArray(files) ? files : []).map((file) => ({
-    sourceFilePath: normalizeName(file?.sourceFilePath),
-    originalName: normalizeName(file?.originalName),
+  return (Array.isArray(files) ? files : []).map(file => ({
+    sourceFilePath: normalizeName(file?.sourceFilePath), originalName: normalizeName(file?.originalName),
     attachmentAssetId: normalizeName(file?.attachmentAssetId) || null,
-    deviceIdHint: normalizeName(file?.deviceIdHint).toUpperCase() || ''
-  })).filter((file) => file.sourceFilePath && file.originalName);
+    deviceIdHint: normalizeName(file?.deviceIdHint).toUpperCase() || null,
+    keySourceRef: normalizeName(file?.keySourceRef) || null
+  })).filter(file => file.sourceFilePath && file.originalName);
 }
 
-async function resolveDeviceId({
-  explicitDeviceId,
-  explicitDecryptKey,
-  fallbackResolvedDeviceId,
-  deviceIdCandidates
-}) {
-  if (explicitDeviceId) return explicitDeviceId;
-  const normalizedCandidates = Array.from(new Set(
-    (Array.isArray(deviceIdCandidates) ? deviceIdCandidates : [])
-      .map((candidate) => normalizeName(candidate).toUpperCase())
-      .filter(Boolean)
-  ));
-  if (normalizedCandidates.length === 1) return normalizedCandidates[0];
-  if (fallbackResolvedDeviceId) return fallbackResolvedDeviceId;
-  if (explicitDecryptKey && validateMacAddress(explicitDecryptKey)) {
-    const reverseDeviceId = await findDeviceIdByKeyValue(normalizeMacAddress(explicitDecryptKey));
-    if (reverseDeviceId) return String(reverseDeviceId).toUpperCase();
+async function resolveFileOwner(key, hour, number, seriesId, deviceRefId, auditContext) {
+  try {
+    if (key) {
+      const owner = await lookupDeviceByKey(key, hour, auditContext);
+      if (owner) {
+        if ((number && owner.deviceNumber.toUpperCase() !== number) || (seriesId && owner.seriesId !== seriesId)) return null;
+        return owner;
+      }
+    }
+    if (deviceRefId) return deviceResolutionService.resolveById(deviceRefId);
+    if (!number) return null;
+    if (!seriesId) return null;
+    return deviceResolutionService.resolveBySeriesAndNumber(seriesId, number);
+  } catch (error) {
+    if (['DEVICE_NOT_FOUND', 'DEVICE_AMBIGUOUS', 'DEVICE_KEY_AMBIGUOUS'].includes(error.code)) return null;
+    throw error;
   }
-  return '';
-}
-
-function resolveUserProvidedKey({ explicitDecryptKey, detectedKeys, fallbackResolvedDecryptKey }) {
-  if (explicitDecryptKey && validateMacAddress(explicitDecryptKey)) {
-    return normalizeMacAddress(explicitDecryptKey);
-  }
-  const systemInfoKey = (Array.isArray(detectedKeys) ? detectedKeys : [])
-    .map((item) => normalizeName(item?.value))
-    .find((value) => value && validateMacAddress(value));
-  if (systemInfoKey) return normalizeMacAddress(systemInfoKey);
-  if (fallbackResolvedDecryptKey && validateMacAddress(fallbackResolvedDecryptKey)) {
-    return normalizeMacAddress(fallbackResolvedDecryptKey);
-  }
-  return '';
-}
-
-function buildMissingFields({ logsFound, resolvedDeviceId, keyStatus, resolvedDeviceModelId, resolvedSeriesId }) {
-  const missingFields = [];
-  if (logsFound < 1) return missingFields;
-  if (!resolvedDeviceId) {
-    missingFields.push('deviceId');
-    return missingFields;
-  }
-  if (keyStatus !== 'valid') {
-    missingFields.push('decryptKey');
-  }
-  if (!Number.isInteger(Number(resolvedDeviceModelId)) || Number(resolvedDeviceModelId) <= 0) {
-    missingFields.push('deviceModelId');
-  }
-  if (!Number.isInteger(Number(resolvedSeriesId)) || Number(resolvedSeriesId) <= 0) {
-    missingFields.push('seriesId');
-  }
-  return Array.from(new Set(missingFields));
 }
 
 async function resolveAttachmentUploadPreparation(input = {}) {
-  const preparedFiles = normalizePreparedFiles(input.files);
-  const explicitDeviceId = normalizeName(input.explicitDeviceId).toUpperCase();
-  const explicitDecryptKey = normalizeName(input.explicitDecryptKey);
-  const fallbackResolvedDeviceId = normalizeName(input.fallbackResolvedDeviceId).toUpperCase();
-  const fallbackResolvedDecryptKey = normalizeName(input.fallbackResolvedDecryptKey);
-  const resolvedDeviceId = await resolveDeviceId({
-    explicitDeviceId,
-    explicitDecryptKey,
-    fallbackResolvedDeviceId,
-    deviceIdCandidates: input.deviceIdCandidates
-  });
-  const userProvidedKey = resolveUserProvidedKey({
-    explicitDecryptKey,
-    detectedKeys: input.detectedKeys,
-    fallbackResolvedDecryptKey
-  });
-
-  const logsFound = preparedFiles.length;
-  let logsReady = 0;
-  let logsMissingKey = 0;
+  const files = normalizePreparedFiles(input.files);
+  const explicitNumber = normalizeName(input.explicitDeviceId).toUpperCase();
+  const candidates = [...new Set((input.deviceIdCandidates || []).filter(Boolean))];
+  const numberHint = explicitNumber || (candidates.length === 1 ? candidates[0] : null);
+  const seriesId = Number(input.explicitSeriesId) || null;
+  const deviceRefId = Number(input.explicitDeviceRefId) || null;
+  const suppliedKey = normalizeName(input.explicitDecryptKey);
+  const invalidKey = suppliedKey && !validateMacAddress(suppliedKey);
+  const owners = new Map();
+  const scanKeys = new Map();
   let logsMissingDeviceId = 0;
-  let resolvedDecryptKey = userProvidedKey || null;
+  let logsMissingKey = 0;
+  let logsReady = 0;
 
-  for (const file of preparedFiles) {
-    const logDeviceId = explicitDeviceId || file.deviceIdHint || resolvedDeviceId || fallbackResolvedDeviceId || '';
-    if (!logDeviceId) {
-      logsMissingDeviceId += 1;
+  for (const file of files) {
+    if (explicitNumber && file.deviceIdHint && explicitNumber !== file.deviceIdHint) {
+      logsMissingDeviceId++;
       continue;
     }
-
-    let usableKey = userProvidedKey;
-    if (!usableKey) {
-      const logTime = extractTimeFromFileName(file.originalName) || new Date();
-      usableKey = await getKeyForDeviceAndDate(logDeviceId, logTime);
-    }
-
-    if (!usableKey || !validateMacAddress(usableKey)) {
-      logsMissingKey += 1;
+    file.deviceIdHint ||= numberHint;
+    file.keySourceRef ||= input.keySourceRef || null;
+    if (!scanKeys.has(file.keySourceRef)) scanKeys.set(file.keySourceRef, await readScanKey(file.keySourceRef));
+    const manualKey = suppliedKey || scanKeys.get(file.keySourceRef);
+    const date = extractTimeFromFileName(file.originalName);
+    const hour = date && floorToHour(date);
+    const owner = hour && !invalidKey && await resolveFileOwner(manualKey, hour, file.deviceIdHint, seriesId, deviceRefId, input.auditContext);
+    if (!owner) {
+      logsMissingDeviceId++;
       continue;
     }
-
-    if (!resolvedDecryptKey) {
-      resolvedDecryptKey = normalizeMacAddress(usableKey);
-    }
-    logsReady += 1;
+    owners.set(owner.deviceId, owner);
+    if (manualKey || await hasKeysAtHours(owner.deviceNumber, owner.deviceId, [hour])) logsReady++;
+    else logsMissingKey++;
   }
 
-  let resolvedDecryptKeyStatus = 'missing';
-  if (explicitDecryptKey && !validateMacAddress(explicitDecryptKey)) {
-    resolvedDecryptKeyStatus = 'invalid';
-  } else if (resolvedDecryptKey && validateMacAddress(resolvedDecryptKey)) {
-    resolvedDecryptKeyStatus = 'valid';
-  } else if (logsFound < 1) {
-    resolvedDecryptKeyStatus = null;
-  }
-
-  let binding = {
-    deviceModelId: normalizeNullablePositiveInt(input.explicitDeviceModelId ?? input.fallbackResolvedDeviceModelId),
-    seriesId: normalizeNullablePositiveInt(input.explicitSeriesId ?? input.fallbackResolvedSeriesId)
-  };
-
-  if (resolvedDeviceId && (binding.deviceModelId == null || binding.seriesId == null)) {
-    const resolvedBinding = await resolveDeviceBindingByDeviceId(resolvedDeviceId);
-    binding = {
-      deviceModelId: binding.deviceModelId ?? normalizeNullablePositiveInt(resolvedBinding?.deviceModelId),
-      seriesId: binding.seriesId ?? normalizeNullablePositiveInt(resolvedBinding?.seriesId)
-    };
-  }
-
-  const missingFields = buildMissingFields({
-    logsFound,
-    resolvedDeviceId,
-    keyStatus: resolvedDecryptKeyStatus,
-    resolvedDeviceModelId: binding.deviceModelId,
-    resolvedSeriesId: binding.seriesId
-  });
-  const nextAction = resolveNextAction({
-    logsFound,
-    logsReady,
-    logsMissingKey,
-    logsMissingDeviceId,
-    missingFields
-  });
-
+  const owner = owners.size === 1 && !logsMissingDeviceId ? [...owners.values()][0] : null;
+  const resolvedDeviceId = owner?.deviceNumber || (!files.length ? numberHint : null);
+  const keyStatus = invalidKey ? 'invalid' : !files.length ? null : logsReady === files.length ? 'valid' : 'missing';
+  const missingFields = [];
+  if (files.length && !owner) missingFields.push('deviceId');
+  if (files.length && (invalidKey || logsMissingKey)) missingFields.push('decryptKey');
+  if (owner && !owner.deviceModelId) missingFields.push('deviceModelId');
+  if (owner && !owner.seriesId) missingFields.push('seriesId');
+  const scanSummary = { logsFound: files.length, logsReady, logsMissingKey, logsMissingDeviceId };
+  const nextAction = resolveNextAction({ ...scanSummary, missingFields });
   return {
-    summary: buildSummaryMessage({
-      deviceId: resolvedDeviceId || null,
-      keyStatus: resolvedDecryptKeyStatus,
-      logsFound,
-      nextAction
-    }),
-    nextAction,
-    scanSummary: {
-      logsFound,
-      logsReady,
-      logsMissingKey,
-      logsMissingDeviceId
-    },
+    summary: buildSummaryMessage({ ...scanSummary, deviceId: resolvedDeviceId, keyStatus, nextAction }), nextAction, scanSummary,
     uploadPreparation: {
-      canUpload: preparedFiles.length > 0 && missingFields.length === 0,
-      resolvedDeviceId: resolvedDeviceId || null,
-      resolvedDecryptKeyStatus,
-      resolvedDecryptKey: resolvedDecryptKey || null,
-      resolvedDeviceModelId: binding.deviceModelId ?? null,
-      resolvedSeriesId: binding.seriesId ?? null,
-      missingFields,
-      files: preparedFiles.map((file) => ({
-        sourceFilePath: file.sourceFilePath,
-        originalName: file.originalName,
-        attachmentAssetId: file.attachmentAssetId
-      }))
+      canUpload: files.length > 0 && !missingFields.length, resolvedDeviceId, resolvedDeviceRefId: owner?.deviceId ?? null,
+      resolvedDeviceModelId: owner?.deviceModelId ?? null, resolvedSeriesId: owner?.seriesId ?? seriesId,
+      resolvedDecryptKeyStatus: keyStatus, keySourceRef: input.keySourceRef || null, missingFields, files
     }
   };
 }
 
-module.exports = {
-  resolveAttachmentUploadPreparation
-};
+module.exports = { normalizePreparedFiles, resolveAttachmentUploadPreparation };

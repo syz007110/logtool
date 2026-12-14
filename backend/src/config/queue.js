@@ -1,4 +1,5 @@
 const Queue = require('bull');
+const { maskDeviceKeys } = require('../utils/deviceKeyFormat');
 
 // Redis连接配置
 const redisConfig = {
@@ -157,150 +158,30 @@ const asyncToolGovernanceQueue = new Queue('async-tool-governance', {
   }
 });
 
-// 队列事件监听
-logProcessingQueue.on('error', (error) => {
-  console.error('[队列] 队列错误:', error);
-});
+// Exceptions can include untrusted filenames, message text and Redis command arguments.
+for (const queue of [logProcessingQueue, csvExportQueue, realtimeProcessingQueue, historicalProcessingQueue,
+  surgeryAnalysisQueue, motionDataQueue, kbIngestQueue, conversationMessageQueue, attachmentScanQueue, asyncToolGovernanceQueue]) {
+  queue.on('error', error => {
+    const message = maskDeviceKeys(error.message);
+    if (queue === surgeryAnalysisQueue && message.includes('Lock mismatch')) {
+      console.warn('[手术分析队列] 任务锁冲突（建议检查多进程并发与任务耗时）:', message);
+      return;
+    }
+    console.error(`[${queue.name}] 队列错误:`, message);
+  });
+  queue.on('failed', (job, error) => {
+    console.error(`[${queue.name}] 任务 ${maskDeviceKeys(job?.id)} 失败:`, maskDeviceKeys(error?.message));
+  });
+  queue.on('completed', job => {
+    console.log(`[${queue.name}] 任务 ${maskDeviceKeys(job.id)} 完成`);
+  });
+}
 
-logProcessingQueue.on('failed', (job, err) => {
-  console.error('[队列] 任务失败:', job.id, err.message);
-});
-
-csvExportQueue.on('error', (error) => {
-  console.error('[CSV导出队列] 队列错误:', error);
-});
-
-csvExportQueue.on('failed', (job, err) => {
-  console.error('[CSV导出队列] 任务失败:', job.id, err.message);
-});
-
-// 实时处理队列事件监听
-realtimeProcessingQueue.on('error', (error) => {
-  console.error('[实时队列] 队列错误:', error);
-});
-
-realtimeProcessingQueue.on('failed', (job, err) => {
-  console.error('[实时队列] 任务失败:', job.id, err.message);
-});
-
-// 历史处理队列事件监听
-historicalProcessingQueue.on('error', (error) => {
-  console.error('[历史队列] 队列错误:', error);
-});
-
-historicalProcessingQueue.on('failed', (job, err) => {
-  console.error('[历史队列] 任务失败:', job.id, err.message);
-});
-
-// 手术分析队列事件监听
-surgeryAnalysisQueue.on('error', (error) => {
-  const message = error?.message || '';
-  if (message.includes('Lock mismatch')) {
-    console.warn('[手术分析队列] 任务锁冲突（建议检查多进程并发与任务耗时）:', message);
-    return;
-  }
-  console.error('[手术分析队列] 队列错误:', error);
-});
-
-surgeryAnalysisQueue.on('failed', (job, err) => {
-  console.error('[手术分析队列] 任务失败:', job.id, err.message);
-});
-
-// MotionData 队列事件监听
-motionDataQueue.on('error', (error) => {
-  console.error('[MotionData队列] 队列错误:', error);
-});
-
-motionDataQueue.on('failed', (job, err) => {
-  console.error('[MotionData队列] 任务失败:', job.id, err.message);
-});
-
-// KB ingest 队列事件监听
-kbIngestQueue.on('error', (error) => {
-  console.error('[KB队列] 队列错误:', error);
-});
-
-kbIngestQueue.on('failed', (job, err) => {
-  console.error('[KB队列] 任务失败:', job.id, err.message);
-});
-
-// Conversation 队列事件监听
-conversationMessageQueue.on('error', (error) => {
-  console.error('[会话队列] 队列错误:', error);
-});
-
-attachmentScanQueue.on('error', (error) => {
-  console.error('[附件识别队列] 队列错误:', error);
-});
-
-attachmentScanQueue.on('failed', (job, err) => {
-  console.error('[附件识别队列] 任务失败:', job.id, err.message);
-});
-
-asyncToolGovernanceQueue.on('error', (error) => {
-  console.error('[异步工具治理队列] 队列错误:', error);
-});
-
-asyncToolGovernanceQueue.on('failed', (job, err) => {
-  console.error('[异步工具治理队列] 任务失败:', job.id, err.message);
-});
-
-conversationMessageQueue.on('failed', (job, err) => {
-  console.error('[会话队列] 任务失败:', job.id, err.message);
-});
-
-// 通用队列完成事件监听
-logProcessingQueue.on('completed', (job) => {
-  console.log(`[队列] 任务 ${job.id} 完成`);
-});
-
-csvExportQueue.on('completed', (job) => {
-  console.log(`[CSV导出队列] 任务 ${job.id} 完成`);
-});
-
-realtimeProcessingQueue.on('completed', (job) => {
-  console.log(`[实时队列] 任务 ${job.id} 完成`);
-});
-
-historicalProcessingQueue.on('completed', (job) => {
-  console.log(`[历史队列] 任务 ${job.id} 完成`);
-});
-
-surgeryAnalysisQueue.on('completed', (job) => {
-  console.log(`[手术分析队列] 任务 ${job.id} 完成`);
-});
-
-motionDataQueue.on('completed', (job) => {
-  console.log(`[MotionData队列] 任务 ${job.id} 完成`);
-});
-
-kbIngestQueue.on('completed', (job) => {
-  console.log(`[KB队列] 任务 ${job.id} 完成`);
-});
-
-conversationMessageQueue.on('completed', (job) => {
-  console.log(`[会话队列] 任务 ${job.id} 完成`);
-});
-
-attachmentScanQueue.on('completed', (job) => {
-  console.log(`[附件识别队列] 任务 ${job.id} 完成`);
-});
-
-asyncToolGovernanceQueue.on('completed', (job) => {
-  console.log(`[异步工具治理队列] 任务 ${job.id} 完成`);
-});
-
-logProcessingQueue.on('stalled', (job) => {
-  console.warn(`[队列] 任务 ${job.id} 停滞`);
-});
-
-csvExportQueue.on('stalled', (job) => {
-  console.warn(`[CSV导出队列] 任务 ${job.id} 停滞`);
-});
-
-motionDataQueue.on('stalled', (job) => {
-  console.warn(`[MotionData队列] 任务 ${job.id} 停滞`);
-});
+for (const queue of [logProcessingQueue, csvExportQueue, motionDataQueue]) {
+  queue.on('stalled', job => {
+    console.warn(`[${queue.name}] 任务 ${maskDeviceKeys(job.id)} 停滞`);
+  });
+}
 
 module.exports = {
   logProcessingQueue,

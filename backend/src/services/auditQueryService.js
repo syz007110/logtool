@@ -1,5 +1,6 @@
 const { Op } = require('sequelize');
 const AuditLog = require('../models/audit_log');
+const { redactKeyMetadata } = require('../utils/deviceKeyFormat');
 const { getEventDefinition } = require('../audit/eventDefinitions');
 
 const MAX_PAGE_LIMIT = 100;
@@ -150,7 +151,7 @@ function mapAuditLog(row) {
     ? null
     : { type: source.target_type, id: String(source.target_id) };
 
-  return {
+  return redactKeyMetadata({
     eventId: source.event_id,
     schemaVersion: source.schema_version,
     occurredAt: new Date(source.occurred_at).toISOString(),
@@ -171,7 +172,7 @@ function mapAuditLog(row) {
       userAgent: source.user_agent
     },
     details: parseDetails(source.details)
-  };
+  });
 }
 
 function csvCell(value) {

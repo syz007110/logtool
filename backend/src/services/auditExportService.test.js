@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { AuditExportLimitError, AuditQueryValidationError } = require('./auditQueryService');
-const { createAuditExportService } = require('./auditExportService');
+const { AuditExportAuditError, createAuditExportService } = require('./auditExportService');
 
 const auditContext = Object.freeze({
   actor: { type: 'USER', userId: 7, username: 'admin' },
@@ -51,4 +51,34 @@ test('does not audit an invalid export request', async () => {
 
   await assert.rejects(service.exportCsv(auditContext, {}), AuditQueryValidationError);
   assert.equal(recorded, false);
+});
+
+test('does not hide a failed failure-audit write behind the export limit error', async () => {
+  const logs = [];
+  const auditError = new Error('database unavailable');
+  const service = createAuditExportService({
+    queryService: { exportCsv: async () => { throw new AuditExportLimitError(10); } },
+    audit: { record: async () => { throw auditError; } },
+    logger: { error: (...args) => { logs.push(args); } }
+  });
+
+  await assert.rejects(service.exportCsv(auditContext, {}), (error) => {
+    assert.ok(error instanceof AuditExportAuditError);
+    assert.equal(error.cause, auditError);
+    return true;
+  });
+  assert.equal(logs.length, 1);
+  assert.deepEqual(logs[0][1], {
+    requestId: 'req_export', reasonCode: 'AUDIT.EXPORT_LIMIT_EXCEEDED'
+  });
+});
+
+test('does not hide a failed failure-audit write behind an export generation error', async () => {
+  const service = createAuditExportService({
+    queryService: { exportCsv: async () => { throw new Error('generation failed'); } },
+    audit: { record: async () => { throw new Error('database unavailable'); } },
+    logger: { error: () => {} }
+  });
+
+  await assert.rejects(service.exportCsv(auditContext, {}), AuditExportAuditError);
 });

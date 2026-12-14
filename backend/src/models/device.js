@@ -14,7 +14,7 @@ const { sequelize } = require('./index');
 // - updated_at: 更新时间
 const Device = sequelize.define('devices', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
-  device_id: { type: DataTypes.STRING(100), allowNull: false, unique: true },
+  device_id: { type: DataTypes.STRING(100), allowNull: false },
   series_id: { type: DataTypes.INTEGER },
   device_model_id: { type: DataTypes.INTEGER },
   device_key: { type: DataTypes.STRING(100) },
@@ -24,6 +24,7 @@ const Device = sequelize.define('devices', {
   created_at: { type: DataTypes.DATE, defaultValue: DataTypes.NOW },
   updated_at: { type: DataTypes.DATE, defaultValue: DataTypes.NOW }
 }, {
+  defaultScope: { attributes: { exclude: ['device_key'] } },
   timestamps: false
 });
 

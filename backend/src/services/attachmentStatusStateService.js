@@ -1,4 +1,4 @@
-const { resolveAttachmentUploadPreparation } = require('./attachmentUploadPreparationResolver');
+const { normalizePreparedFiles, resolveAttachmentUploadPreparation } = require('./attachmentUploadPreparationResolver');
 
 function normalizeName(value) {
   const text = String(value || '').trim();
@@ -32,16 +32,6 @@ function buildToolNameByCallId(messages = []) {
   return map;
 }
 
-function normalizePreparedFiles(files = []) {
-  return (Array.isArray(files) ? files : [])
-    .map((file) => ({
-      sourceFilePath: normalizeName(file?.sourceFilePath),
-      originalName: normalizeName(file?.originalName),
-      attachmentAssetId: normalizeName(file?.attachmentAssetId) || null
-    }))
-    .filter((file) => file.sourceFilePath && file.originalName);
-}
-
 function attachmentStatusFromToolResult(toolResult = {}) {
   const data = toolResult?.data && typeof toolResult.data === 'object' ? toolResult.data : null;
   const attachmentStatusData = data?.attachmentStatus && typeof data.attachmentStatus === 'object'
@@ -54,12 +44,15 @@ function attachmentStatusFromToolResult(toolResult = {}) {
   if (String(toolResult?.status || '').trim() !== 'success' || !data || !uploadPreparation) {
     return null;
   }
+  // Old tool history could contain the first file's DB key. Never promote it
+  // to manual input on replay, or copy it into the next tool result.
+  const { resolvedDecryptKey, ...safePreparation } = uploadPreparation;
   return {
     summary: normalizeName(attachmentStatusData.summary || toolResult.text) || null,
     nextAction: normalizeName(attachmentStatusData.nextAction) || 'continue',
     scanSummary: null,
     uploadPreparation: {
-      ...uploadPreparation,
+      ...safePreparation,
       files: normalizePreparedFiles(uploadPreparation.files)
     }
   };
@@ -72,47 +65,40 @@ function buildAttachmentStatusSeed(status = null) {
   return {
     files: normalizePreparedFiles(uploadPreparation.files),
     resolvedDeviceId: normalizeName(uploadPreparation.resolvedDeviceId) || '',
-    resolvedDecryptKey: normalizeName(uploadPreparation.resolvedDecryptKey) || '',
-    resolvedDeviceModelId: uploadPreparation.resolvedDeviceModelId ?? null,
-    resolvedSeriesId: uploadPreparation.resolvedSeriesId ?? null
+    resolvedDeviceRefId: Number.isInteger(Number(uploadPreparation.resolvedDeviceRefId))
+      ? Number(uploadPreparation.resolvedDeviceRefId) : null,
+    keySourceRef: uploadPreparation.keySourceRef || null
   };
 }
 
 function mergePreparedFiles(baseFiles = [], nextFiles = []) {
   const merged = new Map();
   for (const file of [...normalizePreparedFiles(baseFiles), ...normalizePreparedFiles(nextFiles)]) {
-    const key = normalizeName(file.attachmentAssetId) || `${file.sourceFilePath}|${file.originalName}`;
+    const key = `${file.attachmentAssetId || ''}|${file.sourceFilePath}`;
     merged.set(key, file);
   }
   return Array.from(merged.values());
 }
 
-async function mergeAttachmentStatus(baseStatus = null, scannedStatus = null) {
+async function mergeAttachmentStatus(baseStatus = null, scannedStatus = null, auditContext) {
   if (!baseStatus) return scannedStatus;
   if (!scannedStatus) return baseStatus;
 
   const baseSeed = buildAttachmentStatusSeed(baseStatus);
   const nextSeed = buildAttachmentStatusSeed(scannedStatus);
   const mergedFiles = mergePreparedFiles(baseSeed.files, nextSeed.files);
-  const mergedDeviceId = nextSeed.resolvedDeviceId || baseSeed.resolvedDeviceId || '';
-  const mergedDecryptKey = nextSeed.resolvedDecryptKey || baseSeed.resolvedDecryptKey || '';
-  const mergedDeviceModelId = nextSeed.resolvedDeviceModelId ?? baseSeed.resolvedDeviceModelId ?? null;
-  const mergedSeriesId = nextSeed.resolvedSeriesId ?? baseSeed.resolvedSeriesId ?? null;
+  // Only a standalone context attachment may supply a shared hint to other
+  // files. An inferred device/series for one batch does not identify the next.
+  const standalone = [baseSeed, nextSeed].filter(seed => !seed.files.length);
+  const refs = [...new Set(standalone.map(seed => seed.keySourceRef).filter(Boolean))];
+  const deviceRefs = [...new Set([baseSeed, nextSeed].map(seed => seed.resolvedDeviceRefId).filter(Number.isInteger))];
 
   return resolveAttachmentUploadPreparation({
     files: mergedFiles,
-    explicitDeviceId: mergedDeviceId || undefined,
-    explicitDecryptKey: mergedDecryptKey || undefined,
-    explicitDeviceModelId: mergedDeviceModelId,
-    explicitSeriesId: mergedSeriesId,
-    fallbackResolvedDeviceId: baseSeed.resolvedDeviceId || undefined,
-    fallbackResolvedDecryptKey: baseSeed.resolvedDecryptKey || undefined,
-    fallbackResolvedDeviceModelId: baseSeed.resolvedDeviceModelId,
-    fallbackResolvedSeriesId: baseSeed.resolvedSeriesId,
-    deviceIdCandidates: [baseSeed.resolvedDeviceId, nextSeed.resolvedDeviceId].filter(Boolean),
-    detectedKeys: [baseSeed.resolvedDecryptKey, nextSeed.resolvedDecryptKey]
-      .filter(Boolean)
-      .map((value) => ({ value }))
+    auditContext,
+    keySourceRef: refs.length === 1 ? refs[0] : null,
+    deviceIdCandidates: standalone.map(seed => seed.resolvedDeviceId).filter(Boolean),
+    explicitDeviceRefId: deviceRefs.length === 1 ? deviceRefs[0] : null
   });
 }
 

@@ -141,18 +141,34 @@ If your server path or PM2 process name differs, pass the corresponding options.
 | `backend/src/utils/explanationParser.js` | 解析逻辑 |
 | `frontend/src/utils/explanationEditor.js` | 编辑器补全与校验 |
 
-## 审计 HTTP 集成测试
+## 数据库迁移
 
-集成测试使用独立且一次性的 `logtool_test` MySQL 容器，不会使用开发或生产数据库。
+MySQL 和 PostgreSQL 实例可由 Docker Compose 启动。首次安装或发布新版本时，在启动或重启后端之前，使用目标环境的数据库配置显式执行迁移。
+
+```bash
+NODE_ENV=production npm --prefix backend run db:migrate
+```
+
+迁移按版本执行数据库基线、后续结构变更和跨库回填，并在 MySQL 的 `SequelizeMeta` 登记成功版本。重跑只执行尚未成功登记的版本。后端启动、HTTP 请求和队列任务只访问已迁移的数据库。云发布脚本在发布构建产物和重启 PM2 前执行迁移，迁移失败会停止发布。
+
+数据库相关改动在发布前用本地隔离快照验证。以下命令会恢复快照、执行迁移和相关测试，再恢复干净快照重复验证。
+
+```bash
+bash scripts/test-from-production-snapshot.sh
+```
+
+## HTTP 集成测试
+
+集成测试使用独立且一次性的 MySQL `logtool_test` 和 PostgreSQL `surgery_analytics_test` 容器。
 
 ```bash
 cp backend/.env.test.example backend/.env.test
 npm --prefix backend run test:integration:local
 ```
 
-该命令会启动 `docker-compose.test.yml` 中的 MySQL、初始化基础表结构、执行 Migration 与权限初始化、运行审计 HTTP 测试，并在结束后销毁测试容器和数据。测试环境会拒绝非 `NODE_ENV=test` 或数据库名不是 `logtool_test` 的连接。
+该命令会启动 `docker-compose.test.yml` 的两个数据库容器，从空库执行 Migration，运行 HTTP 集成测试，并在结束后销毁测试容器和数据。
 
-在 CI 中由平台提供临时 MySQL 后，只执行：
+在 CI 中提供临时 MySQL 和 PostgreSQL，并配置测试库连接后，运行：
 
 ```bash
 npm --prefix backend run test:integration

@@ -82,17 +82,27 @@ function loadDhModel() {
   }
 }
 
-async function loadDeviceBindingMap(deviceIds = []) {
+async function loadDeviceBindingMap(deviceIds = [], deviceRefIds = []) {
   const normalizedIds = Array.from(new Set(
     (Array.isArray(deviceIds) ? deviceIds : [])
       .map((id) => String(id || '').trim())
       .filter(Boolean)
   ));
-  if (!normalizedIds.length) return new Map();
+  const normalizedRefIds = Array.from(new Set(
+    (Array.isArray(deviceRefIds) ? deviceRefIds : [])
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0)
+  ));
+  if (!normalizedIds.length && !normalizedRefIds.length) return new Map();
 
   const rows = await Device.findAll({
-    where: { device_id: { [Op.in]: normalizedIds } },
-    attributes: ['device_id', 'device_model_id', 'series_id', 'hospital_id'],
+    where: {
+      [Op.or]: [
+        ...(normalizedRefIds.length ? [{ id: { [Op.in]: normalizedRefIds } }] : []),
+        ...(normalizedIds.length ? [{ device_id: { [Op.in]: normalizedIds } }] : [])
+      ]
+    },
+    attributes: ['id', 'device_id', 'device_model_id', 'series_id', 'hospital_id'],
     include: [{
       model: DeviceModelDict,
       as: 'DeviceModel',
@@ -102,9 +112,12 @@ async function loadDeviceBindingMap(deviceIds = []) {
   });
 
   return new Map(
-    (rows || []).map((row) => {
+    (rows || []).flatMap((row) => {
       const data = row.toJSON ? row.toJSON() : row;
-      return [String(data.device_id || '').trim(), data];
+      const entries = [];
+      if (String(data.device_id || '').trim()) entries.push([String(data.device_id).trim(), data]);
+      if (Number.isInteger(Number(data.id))) entries.push([`ref:${Number(data.id)}`, data]);
+      return entries;
     })
   );
 }
@@ -311,6 +324,10 @@ async function uploadBinary(req, res) {
       return res.status(bindErr.statusCode || 400).json({ message: bindErr.message || '设备型号绑定失败' });
     }
 
+    const deviceRecord = await Device.findOne({ where: { device_id: deviceId }, attributes: ['id'] });
+    if (!deviceRecord) return res.status(404).json({ code: 'DEVICE_NOT_FOUND', message: '设备不存在' });
+    const deviceRefId = deviceRecord.id;
+
     try {
       const seriesCode = await resolveSeriesCodeForRequest({
         seriesId: req.body?.series_id || req.body?.seriesId,
@@ -338,6 +355,7 @@ async function uploadBinary(req, res) {
     if (existed) {
       const nextRev = Number(existed.revision || 1) + 1;
       await existed.update({
+        device_ref_id: deviceRefId,
         revision: nextRev,
         uploader_id: req.user ? req.user.id : null,
         status: 'uploading',
@@ -368,6 +386,7 @@ async function uploadBinary(req, res) {
       row = existed;
     } else {
       row = await MotionDataFile.create({
+        device_ref_id: deviceRefId,
         device_id: deviceId,
         uploader_id: req.user ? req.user.id : null,
         task_id: null,
@@ -472,6 +491,13 @@ async function batchUploadBinary(req, res) {
       return res.status(bindErr.statusCode || 400).json({ message: bindErr.message || '设备型号绑定失败' });
     }
 
+    const deviceRecord = await Device.findOne({ where: { device_id: deviceId }, attributes: ['id'] });
+    if (!deviceRecord) {
+      cleanupUploadedTemps();
+      return res.status(404).json({ code: 'DEVICE_NOT_FOUND', message: '设备不存在' });
+    }
+    const deviceRefId = deviceRecord.id;
+
     try {
       const seriesCode = await resolveSeriesCodeForRequest({
         seriesId: req.body?.series_id || req.body?.seriesId,
@@ -501,6 +527,7 @@ async function batchUploadBinary(req, res) {
       if (existed) {
         const nextRev = Number(existed.revision || 1) + 1;
         await existed.update({
+          device_ref_id: deviceRefId,
           revision: nextRev,
           uploader_id: userId,
           status: 'uploading',
@@ -531,6 +558,7 @@ async function batchUploadBinary(req, res) {
         row = existed;
       } else {
         row = await MotionDataFile.create({
+          device_ref_id: deviceRefId,
           device_id: deviceId,
           uploader_id: userId,
           task_id: null,
@@ -1191,7 +1219,14 @@ async function listMotionDataFiles(req, res) {
     const deviceId = String(req.query.device_id || req.query.deviceId || '').trim();
     const status = String(req.query.status || '').trim();
     const statusFilter = String(req.query.status_filter || req.query.statusFilter || '').trim().toLowerCase();
-    if (deviceId) where.device_id = deviceId;
+    let deviceRefIds = [];
+    if (deviceId) {
+      const deviceRows = await Device.findAll({ where: { device_id: deviceId }, attributes: ['id'] });
+      deviceRefIds = deviceRows.map((row) => Number(row.id)).filter((id) => Number.isInteger(id) && id > 0);
+      where[Op.or] = [
+        { device_ref_id: { [Op.in]: deviceRefIds.length ? deviceRefIds : [0] } }
+      ];
+    }
     if (status) {
       where.status = status;
     } else if (statusFilter === 'completed') {
@@ -1229,11 +1264,16 @@ async function listMotionDataFiles(req, res) {
       offset
     });
 
-    const deviceBindingMap = await loadDeviceBindingMap((rows || []).map((r) => r?.device_id));
+    const deviceBindingMap = await loadDeviceBindingMap(
+      (rows || []).map((r) => r?.device_id),
+      (rows || []).map((r) => r?.device_ref_id)
+    );
 
     const items = (rows || []).map((r) => {
       const d = r.toJSON ? r.toJSON() : r;
-      const deviceInfo = deviceBindingMap.get(String(d.device_id || '').trim()) || null;
+      const deviceInfo = deviceBindingMap.get(`ref:${Number(d.device_ref_id)}`)
+        || deviceBindingMap.get(String(d.device_id || '').trim())
+        || null;
       const resolvedDeviceModel = deviceInfo?.DeviceModel?.device_model || null;
       const resolvedDeviceModelId = deviceInfo?.DeviceModel?.id || deviceInfo?.device_model_id || null;
       return {
@@ -1278,14 +1318,17 @@ async function getMotionDataTimeFilters(req, res) {
       return res.status(400).json({ success: false, message: 'device_id is required' });
     }
 
+    const deviceRows = await Device.findAll({ where: { device_id: deviceId }, attributes: ['id'] });
+    const deviceRefIds = deviceRows.map((row) => Number(row.id)).filter((id) => Number.isInteger(id) && id > 0);
     const [rows] = await sequelize.query(
       `SELECT DISTINCT
         YEAR(file_time) AS year,
         MONTH(file_time) AS month,
         DAY(file_time) AS day
        FROM motion_data_files
-       WHERE device_id = :deviceId AND file_time IS NOT NULL`,
-      { replacements: { deviceId } }
+       WHERE device_ref_id IN (:deviceRefIds)
+         AND file_time IS NOT NULL`,
+      { replacements: { deviceRefIds: deviceRefIds.length ? deviceRefIds : [0] } }
     );
 
     const yearsSet = new Set();
@@ -1349,7 +1392,7 @@ async function listMotionDataFilesByDevice(req, res) {
       }
     }
     if (deviceFilter) {
-      sqlConds.push('LOWER(m.device_id) LIKE :deviceLike');
+      sqlConds.push('LOWER(COALESCE(d.device_id, m.device_id)) LIKE :deviceLike');
       replacements.deviceLike = `%${deviceFilter.toLowerCase()}%`;
     }
     if (seriesIdNum) {
@@ -1358,19 +1401,19 @@ async function listMotionDataFilesByDevice(req, res) {
     }
     const whereSql = sqlConds.length ? 'WHERE ' + sqlConds.join(' AND ') : '';
     const countJoinSql = seriesIdNum
-      ? 'INNER JOIN devices d ON d.device_id = m.device_id'
+      ? 'INNER JOIN devices d ON d.id = m.device_ref_id'
       : '';
     const dataJoinSql = seriesIdNum
-      ? 'INNER JOIN devices d ON d.device_id = m.device_id'
-      : 'LEFT JOIN devices d ON d.device_id = m.device_id';
+      ? 'INNER JOIN devices d ON d.id = m.device_ref_id'
+      : 'LEFT JOIN devices d ON d.id = m.device_ref_id';
 
     const countSql = `
       SELECT COUNT(*) AS total FROM (
-        SELECT m.device_id
+        SELECT COALESCE(CAST(m.device_ref_id AS CHAR), CONCAT('legacy:', COALESCE(m.device_id, '未知设备')))
         FROM motion_data_files m
         ${countJoinSql}
         ${whereSql}
-        GROUP BY m.device_id
+        GROUP BY m.device_ref_id, m.device_id
       ) t
     `;
     const countRows = await sequelize.query(countSql, {
@@ -1382,7 +1425,7 @@ async function listMotionDataFilesByDevice(req, res) {
 
     const dataSql = `
       SELECT
-        m.device_id AS device_id,
+        COALESCE(d.device_id, m.device_id) AS device_id,
         hm.hospital_name_std AS hospital_name,
         d.series_id AS series_id,
         d.device_model_id AS device_model_id,
@@ -1394,7 +1437,7 @@ async function listMotionDataFilesByDevice(req, res) {
       LEFT JOIN device_model_dict dm ON dm.id = d.device_model_id
       LEFT JOIN hospital_master hm ON hm.id = d.hospital_id
       ${whereSql}
-      GROUP BY m.device_id, hm.hospital_name_std, d.series_id, d.device_model_id, dm.device_model
+      GROUP BY m.device_ref_id, m.device_id, hm.hospital_name_std, d.series_id, d.device_model_id, dm.device_model
       ORDER BY latest_upload_time DESC
       LIMIT :limit OFFSET :offset
     `;

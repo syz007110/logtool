@@ -83,6 +83,43 @@ test('rejects non-sensitive event details outside the event whitelist', async ()
   assert.equal(rows.length, 0);
 });
 
+test('device creation requires a device target on success and forbids one for a rejected series', async () => {
+  const { service, rows } = createServiceHarness();
+  const details = { seriesId: 1, deviceModelId: 2 };
+  const denied = { eventCode: 'DEVICE.CREATED', outcome: 'DENIED', reasonCode: 'DEVICE_MODEL_SERIES_MISMATCH', details };
+  await assert.rejects(service.record(null, { ...denied, target: { type: 'DEVICE', id: 10 } }), AuditValidationError);
+  await assert.rejects(service.record(null, { ...denied, details: { ...details, number: '7' } }), AuditValidationError);
+  await assert.rejects(service.record(null, { ...denied, reasonCode: 'OTHER' }), AuditValidationError);
+  await assert.rejects(service.record(null, {
+    eventCode: 'DEVICE.CREATED', outcome: 'SUCCESS', details: { ...details, hospitalId: null, hasSuffix: false }
+  }), AuditValidationError);
+  assert.equal(rows.length, 0);
+});
+
+test('records denied device deletion and key interval conflicts with reason details', async () => {
+  const { service, rows } = createServiceHarness();
+
+  await service.record(null, {
+    eventCode: 'DEVICE.DELETED',
+    outcome: 'DENIED',
+    reasonCode: 'DEVICE_IN_USE',
+    target: { type: 'DEVICE', id: '10' },
+    details: { mysql: { logs: 2 }, postgres: { surgeries: 1, surgeryAnalysisTaskMeta: 0 } }
+  });
+  await service.record(null, {
+    eventCode: 'DEVICE_KEY.CREATED',
+    outcome: 'DENIED',
+    reasonCode: 'DEVICE_KEY_INTERVAL_OVERLAP',
+    target: null,
+    details: { internalDeviceId: 10, conflictScope: 'otherDevice' }
+  });
+
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].row.outcome, 'DENIED');
+  assert.equal(rows[0].row.reason_code, 'DEVICE_IN_USE');
+  assert.equal(rows[1].row.reason_code, 'DEVICE_KEY_INTERVAL_OVERLAP');
+});
+
 test('removes sensitive detail fields before validating and persisting', async () => {
   const rows = [];
   const warnings = [];
@@ -111,6 +148,60 @@ test('removes sensitive detail fields before validating and persisting', async (
     after: { roleCodes: ['reviewer'] }
   });
   assert.equal(warnings.length, 1);
+});
+
+test('redacts camelCase and separated secret keys from nested details before persistence', async () => {
+  const rows = [];
+  const warnings = [];
+  const service = createAuditService({
+    auditLog: { create: async (row) => { rows.push(row); return row; } },
+    logger: { warn: (...args) => warnings.push(args) }
+  });
+
+  await service.record(null, {
+    eventCode: 'RBAC.ROLE_PERMISSIONS_UPDATED',
+    outcome: 'SUCCESS',
+    target: { type: 'ROLE', id: '12' },
+    details: {
+      before: { permissionCodes: ['role:read'], accessToken: 'secret-canary-1' },
+      after: {
+        permissionCodes: [],
+        refresh_token: 'secret-canary-2',
+        'client-secret': 'secret-canary-3'
+      }
+    }
+  });
+
+  assert.deepEqual(rows[0].details, {
+    before: { permissionCodes: ['role:read'] },
+    after: { permissionCodes: [] }
+  });
+  assert.deepEqual(warnings[0][1].paths, [
+    'details.before.accessToken',
+    'details.after.refresh_token',
+    'details.after.client-secret'
+  ]);
+  assert.doesNotMatch(JSON.stringify(rows), /secret-canary/);
+  assert.doesNotMatch(JSON.stringify(warnings), /secret-canary/);
+});
+
+test('rejects unexpected or missing nested role-permission audit fields', async () => {
+  const { service, rows } = createServiceHarness();
+  const base = {
+    eventCode: 'RBAC.ROLE_PERMISSIONS_UPDATED',
+    outcome: 'SUCCESS',
+    target: { type: 'ROLE', id: '12' }
+  };
+
+  await assert.rejects(service.record(null, {
+    ...base,
+    details: { before: { permissionCodes: [], profile: { note: 'unexpected' } }, after: { permissionCodes: [] } }
+  }), AuditValidationError);
+  await assert.rejects(service.record(null, {
+    ...base,
+    details: { before: {}, after: { permissionCodes: [] } }
+  }), AuditValidationError);
+  assert.equal(rows.length, 0);
 });
 
 test('requires the protected-super-admin reason code for a denied event', async () => {

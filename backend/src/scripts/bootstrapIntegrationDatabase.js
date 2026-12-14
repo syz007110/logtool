@@ -1,4 +1,3 @@
-const fs = require('fs/promises');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const mysql = require('mysql2/promise');
@@ -12,22 +11,22 @@ function runNode(args) {
 async function main() {
   loadTestEnvironment();
   assertTestDatabaseEnvironment();
+  if (process.env.POSTGRES_TEST_DB !== 'surgery_analytics_test' || !process.env.POSTGRES_HOST || !process.env.POSTGRES_PORT) {
+    throw new Error('Integration bootstrap requires an isolated surgery_analytics_test PostgreSQL database.');
+  }
 
   const connection = await mysql.createConnection({
     host: process.env.DB_HOST,
     port: Number(process.env.DB_PORT),
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
-    database: process.env.DB_NAME,
-    multipleStatements: true
+    database: process.env.DB_NAME
   });
   try {
     const [existing] = await connection.query("SHOW TABLES LIKE 'users'");
     if (existing.length > 0) {
       throw new Error('logtool_test is not empty. Recreate the test MySQL container before bootstrapping.');
     }
-    const schema = await fs.readFile(path.resolve(__dirname, '../../../infrastructure/database/mysql/init.sql'), 'utf8');
-    await connection.query(schema);
   } finally {
     await connection.end();
   }

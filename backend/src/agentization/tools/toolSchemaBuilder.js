@@ -43,8 +43,7 @@ function toolAllowedForPermissions(tool, userPermissions, channelType) {
   const perms = Array.isArray(userPermissions)
     ? new Set(userPermissions.map((x) => String(x || '').trim()).filter(Boolean))
     : null;
-  if (!perms) return true;
-  return perms.has(requiredPermission);
+  return Boolean(perms && (perms.has('*') || perms.has(requiredPermission)));
 }
 
 function registryToolToFunctionTool(tool) {

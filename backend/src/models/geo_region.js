@@ -4,7 +4,7 @@ const { sequelize } = require('./index');
 const GeoRegion = sequelize.define('geo_region', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
   country_code: { type: DataTypes.STRING(16), allowNull: false },
-  region_code: { type: DataTypes.STRING(64), allowNull: false, unique: true },
+  region_code: { type: DataTypes.STRING(64), allowNull: false },
   region_name: { type: DataTypes.STRING(100), allowNull: false },
   region_name_en: { type: DataTypes.STRING(100) },
   parent_region_code: { type: DataTypes.STRING(64) },

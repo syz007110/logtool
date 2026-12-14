@@ -4,7 +4,7 @@ const { sequelize } = require('./index');
 // 设备密钥表（支持多密钥按时间范围，精确到小时）
 const DeviceKey = sequelize.define('device_keys', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
-  device_id: { type: DataTypes.STRING(100), allowNull: false },
+  device_ref_id: { type: DataTypes.INTEGER, allowNull: false },
   key_value: { type: DataTypes.STRING(100), allowNull: false },
   valid_from_date: { type: DataTypes.DATE, allowNull: false },
   valid_to_date: { type: DataTypes.DATE, allowNull: true },
@@ -17,8 +17,7 @@ const DeviceKey = sequelize.define('device_keys', {
 }, {
   timestamps: false,
   indexes: [
-    { fields: ['device_id', 'valid_from_date', 'valid_to_date'] },
-    { fields: ['device_id'] },
+    { name: 'idx_device_keys_owner_interval', fields: ['device_ref_id', 'valid_from_date', 'valid_to_date'] },
     { fields: ['valid_from_date'] },
     { fields: ['valid_to_date'] },
     { fields: ['is_default'] },

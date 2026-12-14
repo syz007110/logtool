@@ -1,7 +1,8 @@
 const path = require('path');
 const { DEVICE_ID_EXTRACT_REGEX } = require('../utils/deviceIdExtractor');
+const { normalizeMacAddress } = require('../utils/deviceKeyFormat');
 
-const LOG_FILE_REGEX = /^\d{10}_log\.medbot$/i;
+const LOG_FILE_REGEX = /^\d{10}(?:\d{2})?_log\.medbot$/i;
 const SYSTEM_INFO_REGEX = /^systeminfo\.txt$/i;
 const MAC_ADDRESS_REGEX = /([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})/;
 
@@ -28,13 +29,13 @@ function isValidLogFileName(filename) {
 }
 
 function extractDeviceIdFromText(value) {
-  const match = normalizeName(value).match(DEVICE_ID_EXTRACT_REGEX);
+  const match = normalizeName(value).replace(MAC_ADDRESS_REGEX, ' ').match(DEVICE_ID_EXTRACT_REGEX);
   return match ? String(match[1] || match[0]).toUpperCase() : '';
 }
 
 function extractMacAddressFromText(value) {
   const match = normalizeName(value).match(MAC_ADDRESS_REGEX);
-  return match ? String(match[0]).replace(/:/g, '-').toLowerCase() : '';
+  return normalizeMacAddress(match?.[0]);
 }
 
 function resolveNextAction({ logsFound, logsReady, logsMissingKey, logsMissingDeviceId, missingFields = [] }) {

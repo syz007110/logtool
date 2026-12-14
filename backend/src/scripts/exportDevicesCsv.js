@@ -6,7 +6,7 @@
  * - series_id / series_code / series_name_zh
  * - device_model_id
  * - device_model
- * - key_value
+ * - key_value (uppercase hex pairs separated by colons)
  * - key_source (device_keys)
  * - valid_from_date / valid_to_date / is_default / priority / description
  *
@@ -80,12 +80,12 @@ async function main() {
     order: [['id', 'ASC']]
   });
 
-  const deviceIds = devices.map((d) => d.device_id).filter(Boolean);
+  const deviceIds = devices.map((d) => d.id);
   const keyRows = deviceIds.length > 0
     ? await DeviceKey.findAll({
-      where: { device_id: { [Op.in]: deviceIds } },
+      where: { device_ref_id: { [Op.in]: deviceIds } },
       order: [
-        ['device_id', 'ASC'],
+        ['device_ref_id', 'ASC'],
         ['valid_from_date', 'ASC'],
         ['priority', 'DESC'],
         ['id', 'ASC']
@@ -96,9 +96,9 @@ async function main() {
   const keysByDevice = new Map();
   for (const row of keyRows) {
     const data = row.toJSON();
-    const list = keysByDevice.get(data.device_id) || [];
+    const list = keysByDevice.get(data.device_ref_id) || [];
     list.push(data);
-    keysByDevice.set(data.device_id, list);
+    keysByDevice.set(data.device_ref_id, list);
   }
 
   const headers = [
@@ -126,13 +126,13 @@ async function main() {
     const resolvedDeviceModelId = d.DeviceModel?.id || d.device_model_id || null;
     const resolvedDeviceModel = d.DeviceModel?.device_model || '';
     const series = seriesMap.get(resolvedSeriesId) || {};
-    const boundKeys = keysByDevice.get(d.device_id) || [];
+    const boundKeys = keysByDevice.get(d.id) || [];
 
     const rowsForDevice = boundKeys.map((k) => ({
       key_value: k.key_value,
       key_source: 'device_keys',
-      valid_from_date: k.valid_from_date || '',
-      valid_to_date: k.valid_to_date || '',
+      valid_from_date: k.valid_from_date.toISOString(),
+      valid_to_date: k.valid_to_date?.toISOString() || '',
       is_default: k.is_default ? 1 : 0,
       priority: k.priority ?? '',
       description: k.description || ''
@@ -172,13 +172,13 @@ async function main() {
 
   const outPath = parseOutPath(process.argv);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, `\uFEFF${lines.join('\n')}`, 'utf8');
+  fs.writeFileSync(outPath, `\uFEFF${lines.join('\n')}`, { encoding: 'utf8', mode: 0o600 });
   console.log(`exported ${devices.length} devices / ${keyCount} key rows -> ${outPath}`);
   await sequelize.close();
 }
 
 main().catch(async (err) => {
-  console.error(err);
+  console.error(err.name?.startsWith('Sequelize') ? err.name : err.message);
   try { await sequelize.close(); } catch (_) { /* ignore */ }
   process.exit(1);
 });

@@ -1,0 +1,106 @@
+/devices:
+  get:
+    tags: [Device Master Data]
+    operationId: listDevices
+    security: [{ bearerAuth: [] }]
+    x-required-permission: device:read
+    parameters:
+      - { name: search, in: query, schema: { type: string, minLength: 2 } }
+      - { name: seriesId, in: query, schema: { type: integer, minimum: 1 } }
+      - { name: hospitalId, in: query, schema: { type: integer, minimum: 1 } }
+      - { name: countryCode, in: query, schema: { type: string } }
+      - { name: regionCode, in: query, schema: { type: string } }
+      - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+      - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+    responses:
+      '200': { description: 设备列表, content: { application/json: { schema: { $ref: '../schemas/device-master-data.yaml#/DevicePage' } } } }
+      '400': { description: 参数无效 }
+      '401': { description: 未登录 }
+      '403': { description: 缺少权限 }
+
+  post:
+    tags: [Device Master Data]
+    operationId: createDevice
+    security: [{ bearerAuth: [] }]
+    x-required-permission: device:create
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '../schemas/device-master-data.yaml#/CreateDeviceRequest' }
+    responses:
+      '201': { description: 设备已创建, content: { application/json: { schema: { $ref: '../schemas/device-master-data.yaml#/CreateDeviceResponse' } } } }
+      '400': { description: 参数或业务规则无效, content: { application/json: { schema: { $ref: '../schemas/device-master-data.yaml#/CreateDeviceError' } } } }
+      '404': { description: 型号或医院不存在 }
+      '409': { description: 设备编号重复 }
+
+/devices/number-suffixes:
+  get:
+    tags: [Device Master Data]
+    operationId: getDeviceNumberSuffixes
+    security: [{ bearerAuth: [] }]
+    x-required-permission: device:create
+    responses:
+      '200':
+        description: 可用设备编号后缀
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [suffixCodes]
+              properties:
+                suffixCodes: { type: array, items: { type: string, enum: ['', MMS] } }
+
+/devices/resolve:
+  get:
+    tags: [Device Master Data]
+    operationId: resolveDeviceContext
+    security: [{ bearerAuth: [] }]
+    x-required-permission: device:read
+    parameters:
+      - { name: deviceId, in: query, schema: { type: integer, minimum: 1 } }
+      - { name: seriesId, in: query, schema: { type: integer, minimum: 1 } }
+      - { name: deviceNumber, in: query, schema: { type: string, minLength: 1, maxLength: 100 } }
+    responses:
+      '200': { description: 设备上下文 }
+      '400': { description: 参数无效 }
+      '404': { description: 设备不存在 }
+      '409': { description: 设备编号不唯一 }
+
+/devices/{id}:
+  parameters:
+    - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+  delete:
+    tags: [Device Master Data]
+    operationId: deleteDevice
+    security: [{ bearerAuth: [] }]
+    x-required-permission: device:delete
+    responses:
+      '204': { description: 设备已删除 }
+      '400': { description: 参数无效 }
+      '404': { description: 设备不存在 }
+      '409': { description: 设备仍被业务数据引用 }
+
+/devices/{id}/hospital:
+  patch:
+    tags: [Device Master Data]
+    operationId: updateDeviceHospital
+    security: [{ bearerAuth: [] }]
+    x-required-permission: device:update
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [hospitalId]
+            additionalProperties: false
+            properties:
+              hospitalId: { $ref: '../schemas/device-master-data.yaml#/OptionalHospitalId' }
+    responses:
+      '200': { description: 设备医院已更新, content: { application/json: { schema: { $ref: '../schemas/device-master-data.yaml#/UpdateDeviceResponse' } } } }
+      '400': { description: 请求须包含一个正整数或 null 值的 hospitalId }
+      '404': { description: 设备或医院不存在 }
+      '409': { description: 目标医院已停用 }

@@ -142,7 +142,7 @@
               </el-avatar>
               <div v-if="!sidebarCollapsed" class="user-info-content">
                 <div class="user-details">
-                  <span class="username-text">{{ currentUser?.username || currentUser?.name || 'User' }}</span>
+                  <span class="username-text">{{ currentUser?.displayName || currentUser?.username || $t('shared.unknown') }}</span>
                   <span class="role-text">{{ getRoleDisplayName(currentUser?.role) }}</span>
                 </div>
                 <el-icon class="chevron-icon"><ArrowDown /></el-icon>
@@ -1568,7 +1568,8 @@
             <div class="ss-log-upload-inline">
               <el-input
                 v-model="logUploadDecryptKey"
-                :placeholder="$t('logs.decryptKeyPlaceholder')"
+                type="password" autocomplete="off"
+                :placeholder="storedKeyAvailable ? $t('logs.storedKeyAvailable') : $t('logs.decryptKeyPlaceholder')"
                 clearable
                 @blur="validateLogUploadKeyFormat"
               >
@@ -1785,8 +1786,10 @@
 </template>
 
 <script>
+import { useLogKeyAutofill, DEVICE_KEY_FORMAT as KEY_FORMAT } from '@/composables/useLogKeyAutofill'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useStore } from 'vuex'
+import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
@@ -1803,8 +1806,7 @@ import websocketClient from '@/services/websocketClient'
 import { buildAssistantPayloadFromAgentResult } from '@/utils/mapErrorCodeToolToSourceCards'
 
 const MAX_CONVERSATIONS = 5
-const DEVICE_ID_FORMAT = /^[0-9A-Za-z]+-[0-9A-Za-z]+$/
-const KEY_FORMAT = /^([0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}$/
+const DEVICE_ID_FORMAT = /^[0-9A-Za-z]+-[0-9A-Za-z]+(?:-MMS)?$/i
 const DRAFT_ATTACHMENT_STATUS = Object.freeze({
   QUEUED: 'queued',
   UPLOADING: 'uploading',
@@ -2051,6 +2053,7 @@ export default {
   components: { GlobeIcon, SmartSearchKbAssetImg, MarkdownRenderer },
   setup () {
     const store = useStore()
+    const auth = useAuthStore()
     const router = useRouter()
     const { t } = useI18n()
     const defaultConversationTitle = computed(() => t('smartSearch.newConversation'))
@@ -2077,7 +2080,7 @@ export default {
       deleteConversation: agentDeleteConversation
     } = useAgentSmartChat({
       // Must match WS agentTaskStatusChange.userId (= auth user id), same as ExplanationTester
-      getCurrentUserId: () => String(store.state.auth?.user?.id || '')
+      getCurrentUserId: () => String(auth.user?.id || '')
     })
     const storageKey = computed(() => `smartSearchHistory:${userKey.value}`)
     const llmProviderStorageKey = computed(() => `smartSearchLlmProvider:${userKey.value}`)
@@ -2166,11 +2169,7 @@ export default {
     const logUploadDeviceModelOptionsAll = ref([])
     const logUploadSubmitting = ref(false)
     let logUploadPrefillModelSeq = 0
-    let logUploadAutoFillKeySeq = 0
-    let logUploadAutoFillDeviceIdSeq = 0
     let logUploadDeviceIdTimer = null
-    let logUploadKeyTimer = null
-    let logUploadAutoFillApplying = false
 
     const logUploadDeviceModelOptions = computed(() =>
       filterDeviceModelsBySeries(logUploadDeviceModelOptionsAll.value, currentSeriesId.value)
@@ -2423,7 +2422,7 @@ export default {
       const deviceId = String(logUploadDeviceId.value || '').trim()
       const decryptKey = String(logUploadDecryptKey.value || '').trim()
       if (!deviceId || !DEVICE_ID_FORMAT.test(deviceId)) return false
-      if (!decryptKey || !KEY_FORMAT.test(decryptKey)) return false
+      if (decryptKey ? !KEY_FORMAT.test(decryptKey) : !storedKeyAvailable.value) return false
       return true
     })
 
@@ -2563,14 +2562,14 @@ export default {
       try {
         const res = await api.deviceModels.getList({
           page: 1,
-          limit: 1000,
-          series_id: currentSeriesId.value || undefined,
-          includeInactive: 'false'
+          limit: 100,
+          seriesId: currentSeriesId.value || undefined,
+          includeInactive: false
         })
-        logUploadDeviceModelOptionsAll.value = (res.data?.models || []).map(item => ({
+        logUploadDeviceModelOptionsAll.value = res.data.items.map(item => ({
           id: item.id,
-          device_model: item.device_model,
-          series_id: item.series_id
+          device_model: item.name,
+          series_id: item.seriesId
         }))
       } catch (error) {
         console.warn('加载 Agent 日志上传设备型号失败:', error?.message || error)
@@ -2603,61 +2602,22 @@ export default {
 
     const prefillsLogUploadDeviceModel = async (targetDeviceId) => {
       const did = String(targetDeviceId || '').trim()
-      if (!did || !currentSeriesId.value) return
+      const seriesId = currentSeriesId.value
+      const previousModel = logUploadDeviceModelId.value
+      if (!did || !seriesId) return
       const seq = ++logUploadPrefillModelSeq
       try {
-        const res = await api.logs.autoFillDeviceModel(did, {
-          series_id: currentSeriesId.value
-        })
-        if (seq !== logUploadPrefillModelSeq) return
-        applyLogUploadDeviceModel(res.data?.device_model_id, res.data?.device_model, currentSeriesId.value)
+        const res = await api.logs.autoFillDeviceModel(did, seriesId)
+        if (seq !== logUploadPrefillModelSeq || did !== logUploadDeviceId.value.trim() || seriesId !== currentSeriesId.value || previousModel !== logUploadDeviceModelId.value) return
+        applyLogUploadDeviceModel(res.data.deviceModelId, res.data.deviceModel, seriesId)
       } catch (error) {
         console.warn('自动填充 Agent 日志上传设备型号失败:', error?.message || error)
       }
     }
 
-    const syncLogUploadKeyFromDeviceId = async (targetDeviceId) => {
-      if (!logUploadDrawerVisible.value) return
-      const did = String(targetDeviceId || '').trim()
-      if (!did || !DEVICE_ID_FORMAT.test(did)) return
-      const seq = ++logUploadAutoFillKeySeq
-      try {
-        const response = await store.dispatch('logs/autoFillKey', did)
-        if (seq !== logUploadAutoFillKeySeq) return
-        const key = String(response?.data?.key || '').trim()
-        if (!key) return
-        logUploadAutoFillApplying = true
-        logUploadDecryptKey.value = key
-        logUploadKeyError.value = ''
-        await nextTick()
-        logUploadAutoFillApplying = false
-      } catch (_) {
-        logUploadAutoFillApplying = false
-      }
-    }
-
-    const syncLogUploadDeviceIdFromKey = async (targetKey) => {
-      if (!logUploadDrawerVisible.value) return
-      const key = String(targetKey || '').trim()
-      if (!key || !KEY_FORMAT.test(key)) return
-      const seq = ++logUploadAutoFillDeviceIdSeq
-      try {
-        const response = await store.dispatch('logs/autoFillDeviceId', key)
-        if (seq !== logUploadAutoFillDeviceIdSeq) return
-        const did = String(response?.data?.device_id || '').trim()
-        if (!did) return
-        logUploadAutoFillApplying = true
-        logUploadDeviceId.value = did
-        logUploadDeviceIdError.value = ''
-        await nextTick()
-        logUploadAutoFillApplying = false
-        if (currentSeriesId.value) {
-          await prefillsLogUploadDeviceModel(did)
-        }
-      } catch (_) {
-        logUploadAutoFillApplying = false
-      }
-    }
+    const storedKeyAvailable = useLogKeyAutofill({ visible: logUploadDrawerVisible, fileNames: () => logUploadFiles.value.map(file => file.originalName),
+      deviceNumber: logUploadDeviceId, decryptKey: logUploadDecryptKey, seriesId: currentSeriesId,
+      keyError: logUploadKeyError, numberError: logUploadDeviceIdError })
 
     const revokeDraftPreviewUrl = (attachment) => {
       const url = String(attachment?.localPreviewUrl || '').trim()
@@ -3002,7 +2962,6 @@ export default {
     })
 
     watch(logUploadDeviceId, (next) => {
-      if (logUploadAutoFillApplying) return
       if (logUploadDeviceIdTimer) {
         clearTimeout(logUploadDeviceIdTimer)
         logUploadDeviceIdTimer = null
@@ -3015,22 +2974,6 @@ export default {
         if (currentSeriesId.value) {
           prefillsLogUploadDeviceModel(did)
         }
-        syncLogUploadKeyFromDeviceId(did)
-      }, 400)
-    })
-
-    watch(logUploadDecryptKey, (next) => {
-      if (logUploadAutoFillApplying) return
-      if (logUploadKeyTimer) {
-        clearTimeout(logUploadKeyTimer)
-        logUploadKeyTimer = null
-      }
-      if (!logUploadDrawerVisible.value) return
-      const key = String(next || '').trim()
-      if (!key || !KEY_FORMAT.test(key)) return
-      logUploadKeyTimer = setTimeout(() => {
-        logUploadKeyTimer = null
-        syncLogUploadDeviceIdFromKey(key)
       }, 400)
     })
 
@@ -4589,7 +4532,7 @@ export default {
       const attachmentMap = getConversationAttachmentMap()
       logUploadSummary.value = String(launchTrace?.text || prefill?.summary || '').trim()
       logUploadDeviceId.value = String(prefill.deviceId || '').trim()
-      logUploadDecryptKey.value = String(prefill.decryptKey || '').trim()
+      logUploadDecryptKey.value = ''
 
       const prefillFiles = Array.isArray(prefill.files) ? prefill.files : []
       logUploadFiles.value = prefillFiles.map((item) => {
@@ -4616,7 +4559,7 @@ export default {
       logUploadFlowVisible.value = true
       logUploadDrawerVisible.value = true
       if (logUploadFiles.value.length < 1) {
-        ElMessage.warning('当前对话中的日志附件未映射到上传面板，请手动补充日志文件。')
+        ElMessage.warning(t('logs.messages.selectUnmappedFiles'))
       }
       return true
     }
@@ -4625,18 +4568,19 @@ export default {
       if (item?.file) return item.file
       const url = String(item?.url || '').trim()
       if (!url) {
-        throw new Error(`附件 ${item?.originalName || ''} 缺少下载地址`)
+        throw new Error(t('shared.messages.invalidAttachmentLink'))
       }
       const headers = {}
-      const token = String(store.state.auth?.token || '').trim()
-      if (token) headers.Authorization = `Bearer ${token}`
+      if (auth.token && new URL(url, window.location.href).origin === window.location.origin) {
+        headers.Authorization = `Bearer ${auth.token}`
+      }
       const response = await fetch(url, {
         method: 'GET',
         headers,
-        credentials: 'include'
+        credentials: 'same-origin'
       })
       if (!response.ok) {
-        throw new Error(`下载附件失败: ${item?.originalName || url}`)
+        throw new Error(t('shared.messages.downloadFailedCheckNetwork'))
       }
       const blob = await response.blob()
       return new File([blob], item.originalName || 'log.medbot', {
@@ -4646,6 +4590,10 @@ export default {
 
     const submitAgentLogUpload = async () => {
       if (!validateLogUploadKeyFormat() || !validateLogUploadDeviceIdFormat()) return
+      if (!logUploadDecryptKey.value.trim() && !storedKeyAvailable.value) {
+        logUploadKeyError.value = t('logs.messages.needDecryptKeyOrFile')
+        return
+      }
       if (!currentSeriesId.value) {
         logUploadDeviceModelError.value = t('logs.messages.selectSeriesFirst')
         return
@@ -4693,11 +4641,11 @@ export default {
             })
           } catch (stateError) {
             console.warn('[agent-log-upload] failed to clear attachment scan state:', stateError)
-            ElMessage.warning('日志已提交，但会话中的附件状态清理失败，后续对话可能仍引用旧附件。')
+            ElMessage.warning(t('logs.messages.attachmentCleanupFailed'))
           }
         }
         completeLogUploadFlow()
-        ElMessage.success(`已提交 ${uploadCount} 个日志文件，正在解析。`)
+        ElMessage.success(t('logs.messages.filesSubmitted', { count: uploadCount }))
         const targetRoute = router.resolve({
           path: '/dashboard/logs',
           query: targetDeviceId ? { openDeviceId: targetDeviceId } : {}
@@ -5005,7 +4953,6 @@ export default {
     onUnmounted(() => {
       clearDraftAttachments()
       if (logUploadDeviceIdTimer) clearTimeout(logUploadDeviceIdTimer)
-      if (logUploadKeyTimer) clearTimeout(logUploadKeyTimer)
       websocketClient.off('agentTaskStatusChange', handleAgentTaskStatusChange)
       websocketClient.off('conversationMessageDelta', handleConversationMessageDelta)
       window.removeEventListener('resize', updateDraftAttachmentScrollState)
@@ -5071,6 +5018,7 @@ export default {
       logUploadDecryptKey,
       logUploadKeyFileName,
       logUploadKeyError,
+      storedKeyAvailable,
       logUploadDeviceIdError,
       logUploadDeviceModelId,
       logUploadDeviceModelOptions,

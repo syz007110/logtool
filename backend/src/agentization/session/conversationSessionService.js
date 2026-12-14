@@ -1,4 +1,5 @@
 const { postgresqlSequelize } = require('../../config/postgresql');
+const { maskDeviceKeys, redactKeyMetadata, stringifyKeyMetadata } = require('../../utils/deviceKeyFormat');
 const { buildConversationMessageInput } = require('./conversationMessageMapper');
 const { resolveDialogueMessageType, MESSAGE_TYPES } = require('./conversationMessageTypes');
 const { buildHistoryMessages } = require('./historyProjection');
@@ -37,7 +38,7 @@ function isSessionContextDebugEnabled() {
 }
 
 function truncateText(input, max = 120) {
-  const text = String(input || '').trim();
+  const text = maskDeviceKeys(input).trim();
   if (!text) return '';
   if (text.length <= max) return text;
   return `${text.slice(0, max)}...`;
@@ -45,7 +46,7 @@ function truncateText(input, max = 120) {
 
 function truncateJson(input, max = 160) {
   try {
-    return truncateText(JSON.stringify(input || {}), max);
+    return truncateText(stringifyKeyMetadata(input || {}), max);
   } catch (_) {
     return '';
   }
@@ -61,8 +62,8 @@ function logContextEnvelopeDebug(request, contextEnvelope) {
       content: truncateText(turn?.content, 80)
     }));
     console.log('[session-context] envelope', {
-      traceId: String(request?.traceId || ''),
-      requestId: String(request?.requestId || ''),
+      traceId: maskDeviceKeys(request?.traceId),
+      requestId: maskDeviceKeys(request?.requestId),
       currentQuery: truncateText(contextEnvelope.currentQuery, 120),
       historySummary: truncateJson(contextEnvelope.historySummary, 200),
       historyMessagesCount: historyMessages.length,
@@ -70,7 +71,7 @@ function logContextEnvelopeDebug(request, contextEnvelope) {
       contextVersion: Number(contextEnvelope.contextVersion || 2)
     });
   } catch (error) {
-    console.warn('[session-context] debug log failed:', error?.message || error);
+    console.warn('[session-context] debug log failed:', maskDeviceKeys(error?.message || error));
   }
 }
 
@@ -81,20 +82,20 @@ function isPrepareDebugEnabled() {
 
 function prepareLog(step, payload = {}) {
   if (!isPrepareDebugEnabled()) return;
-  console.log('[session-prepare]', {
+  console.log('[session-prepare]', redactKeyMetadata({
     step: String(step || ''),
     ...payload
-  });
+  }));
 }
 
 function prepareError(step, error, payload = {}) {
   if (!isPrepareDebugEnabled()) return;
-  console.error('[session-prepare-error]', {
+  console.error('[session-prepare-error]', redactKeyMetadata({
     step: String(step || ''),
     message: String(error?.message || error || ''),
     code: String(error?.code || ''),
     ...payload
-  });
+  }));
 }
 
 function getPolicy() {

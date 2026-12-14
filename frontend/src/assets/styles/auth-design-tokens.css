@@ -1,0 +1,59 @@
+/* LOGTOOL / 01 Foundations: only the primitives used by the desktop login. */
+:root {
+  --auth-primitive-white: #fff;
+  --auth-primitive-black: #000;
+  --auth-primitive-gray-50: #f9fafb;
+  --auth-primitive-gray-100: #f3f4f6;
+  --auth-primitive-gray-200: #e5e7eb;
+  --auth-primitive-gray-300: #d1d5dc;
+  --auth-primitive-gray-400: #99a1af;
+  --auth-primitive-gray-500: #6a7282;
+  --auth-primitive-gray-600: #4a5565;
+  --auth-primitive-gray-700: #364153;
+  --auth-primitive-gray-800: #1e2939;
+  --auth-primitive-gray-900: #101828;
+  --auth-primitive-blue-50: #eff6ff;
+  --auth-primitive-blue-700: #1447e6;
+  --auth-primitive-red-50: #fef2f2;
+  --auth-primitive-red-600: #e7000b;
+  --auth-primitive-red-700: #b42318;
+
+  --auth-spacing-4: 4px;
+  --auth-spacing-8: 8px;
+  --auth-spacing-12: 12px;
+  --auth-spacing-16: 16px;
+  --auth-spacing-24: 24px;
+  --auth-spacing-32: 32px;
+  --auth-spacing-48: 48px;
+  --auth-radius-4: 4px;
+  --auth-radius-8: 8px;
+  --auth-radius-20: 20px;
+  --auth-control-height: 40px;
+  --auth-content-width: 360px;
+  --auth-card-shadow: 0 16px 40px rgba(31, 41, 55, .1);
+
+  /* Semantic roles consumed by login components, not raw palette values. */
+  --auth-surface-page: var(--auth-primitive-white);
+  --auth-surface-card: var(--auth-primitive-white);
+  --auth-surface-subtle: var(--auth-primitive-gray-50);
+  --auth-text-primary: var(--auth-primitive-gray-900);
+  --auth-text-secondary: var(--auth-primitive-gray-600);
+  --auth-text-muted: var(--auth-primitive-gray-500);
+  --auth-text-placeholder: var(--auth-primitive-gray-400);
+  --auth-border-default: var(--auth-primitive-gray-200);
+  --auth-border-subtle: var(--auth-primitive-gray-100);
+  --auth-border-control: var(--auth-primitive-gray-300);
+  --auth-action-primary: var(--auth-primitive-black);
+  --auth-action-hover: var(--auth-primitive-gray-800);
+  --auth-action-disabled: var(--auth-primitive-gray-400);
+  --auth-action-text: var(--auth-primitive-white);
+  --auth-selection: var(--auth-primitive-blue-700);
+  --auth-selection-background: var(--auth-primitive-blue-50);
+  --auth-border-danger: var(--auth-primitive-red-600);
+  --auth-status-error-background: var(--auth-primitive-red-50);
+  --auth-status-error-text: var(--auth-primitive-red-700);
+  --auth-status-error-icon: var(--auth-primitive-red-600);
+  --auth-menu-shadow: 0 4px 16px rgba(28, 25, 23, .06);
+  --auth-card-background: linear-gradient(131deg, rgba(255,255,255,.34) 12%, rgba(255,255,255,.18) 46%, rgba(245,250,255,.24) 83%);
+  --auth-card-border: var(--auth-primitive-white);
+}

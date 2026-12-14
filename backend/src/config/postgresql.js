@@ -32,7 +32,8 @@ const postgresqlConfig = {
   },
   test: {
     username: process.env.POSTGRES_USER || 'postgres',
-    password: process.env.POSTGRES_TEST_DB || 'surgery_analytics_test',
+    password: process.env.POSTGRES_PASSWORD,
+    database: process.env.POSTGRES_TEST_DB || 'surgery_analytics_test',
     host: process.env.POSTGRES_HOST || 'localhost',
     port: process.env.POSTGRES_PORT || 5432,
     dialect: 'postgres',
@@ -100,34 +101,7 @@ const postgresqlSequelize = new Sequelize(
   }
 );
 
-// 测试连接
-const testConnection = async () => {
-  try {
-    await postgresqlSequelize.authenticate();
-  } catch (error) {
-    console.error('PostgreSQL数据库连接失败:', error);
-    throw error;
-  }
-};
-
-// 同步数据库表结构 - 只同步表结构，不创建索引
-const syncDatabase = async (force = false) => {
-  try {
-    // 使用 alter: false 避免自动修改表结构和创建索引
-    await postgresqlSequelize.sync({ 
-      force: false,  // 不强制重建表
-      alter: false   // 不自动修改表结构，避免创建不必要的索引
-    });
-    console.log('PostgreSQL表结构同步完成（仅同步，不创建索引）');
-  } catch (error) {
-    console.error('PostgreSQL数据库表同步失败:', error);
-    throw error;
-  }
-};
-
 module.exports = {
   postgresqlSequelize,
-  testConnection,
-  syncDatabase,
   config
 };

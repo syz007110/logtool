@@ -37,7 +37,7 @@ related:
 - 业务模块传入 `eventCode`、`outcome`、`reasonCode`、`target`、`details`；`AuditService` 补充分类、摘要、事件标识、发生时间、操作者及请求快照，校验、脱敏后写入。
 - `SUCCESS` 的 `reasonCode` 必须为 `null`；`DENIED`、`FAILURE` 必须使用该事件定义允许的原因码；`details` 必须通过该事件白名单校验。
 - 审计记录为追加式事实。普通业务接口不得更新或删除记录；操作者与目标均不设业务外键，以保留用户或目标删除后的历史事实。
-- 密码、Token、验证码、授权码及其他敏感字段不得进入审计记录。命中全局敏感键时，`AuditService` 脱敏或移除该值，并只输出不含敏感值的运行告警。
+- 密码、Token、验证码、授权码及其他敏感字段不得进入审计记录。`AuditService` 对 `details` 中各层对象的键名做大小写及常见分隔符归一化，再按全局敏感键表移除命中的字段；运行告警只包含事件码与字段路径，不包含敏感值。每个事件仍必须通过递归的 `details` JSON Schema 白名单限制允许字段；键名脱敏不能代替白名单校验，也不能识别被伪装在非敏感字段值中的凭据。
 
 ## 数据与接口设计
 
@@ -119,7 +119,7 @@ Controller 只处理 HTTP 鉴权、输入校验和响应映射；业务模块不
 | --- | --- | --- |
 | `AuditService` | 校验、脱敏并写入审计事件；构造公共字段。 | 高风险成功变更必须与审计记录使用同一事务提交。 |
 | `AuditQueryService` | 校验筛选、分页查询、生成受限 CSV 数据。 | 只读；默认按 `occurredAt DESC, id DESC` 排序。 |
-| `AuditExportService` | 编排导出、成功/失败审计与返回文件前的失败处理。 | 成功审计写入失败时不得返回文件；失败审计独立记录。 |
+| `AuditExportService` | 编排导出、成功/失败审计与返回文件前的失败处理。 | 成功审计写入失败时不得返回文件；失败审计独立记录，写入失败时不得吞掉异常。 |
 | `AuditEventDefinitionService`（只读） | 返回可展示的事件码、分类和摘要。 | 读取 `eventDefinitions.js`；不暴露或修改内部白名单。 |
 
 #### Service 方法与参数
@@ -129,7 +129,7 @@ Controller 只处理 HTTP 鉴权、输入校验和响应映射；业务模块不
 | `AuditService.record(auditContext, command, { transaction })` | `AuditContext`、`AuditEventCommand`、可选事务 | 审计记录 | `AuditValidationError` | 唯一允许的审计写入入口。 |
 | `AuditQueryService.list(query)` | `AuditLogQuery` | `AuditLogPage` | `AUDIT_QUERY_INVALID` | 分页查询。 |
 | `AuditQueryService.exportCsv(filters)` | `AuditLogFilters` | `{ csv, rowCount, filters }` | `AUDIT_QUERY_INVALID`、`AUDIT_EXPORT_LIMIT_EXCEEDED` | 生成完整 CSV，超限不截断。 |
-| `AuditExportService.exportCsv(auditContext, filters)` | `AuditContext`、`AuditLogFilters` | `{ csv, rowCount, filters }` | 同上 | 导出流程的唯一应用入口；记录成功或业务失败审计。 |
+| `AuditExportService.exportCsv(auditContext, filters)` | `AuditContext`、`AuditLogFilters` | `{ csv, rowCount, filters }` | 同上；审计写入失败转通用失败 | 导出流程的唯一应用入口；记录成功或业务失败审计。 |
 | `AuditEventDefinitionService.listPublic()` | 无 | `AuditEventDefinition[]` | 无 | 返回可公开展示的事件目录。 |
 
 | 类型                  | 字段                                                    | 类型                  | 必填  | 约束与语义                                   |
@@ -143,11 +143,15 @@ Controller 只处理 HTTP 鉴权、输入校验和响应映射；业务模块不
 
 #### 跨模块业务规则
 
-| 业务规则 | 负责 Service / 调用方 | 事务与并发控制 | 不满足时的结果 |
-| --- | --- | --- | --- |
-| 高风险成功业务变更与审计事实原子提交 | 业务 Service + `AuditService` | 使用同一数据库事务 | 审计写入失败时回滚业务变更。 |
-| 导出成功或业务失败记录导出事件 | `AuditExportService` | 发送 HTTP 响应前写入；失败记录可独立提交 | 成功审计失败时不发送文件。 |
-| 业务模块不得绕过 `AuditService` 写表 | 所有业务 Service | 代码结构与评审约束 | 视为实现违规。 |
+| 业务规则                       | 负责 Service / 调用方            | 事务与并发控制                                                                 | 不满足时的结果                  |
+| -------------------------- | --------------------------- | ----------------------------------------------------------------------- | ------------------------ |
+| 高风险成功业务变更与审计事实原子提交         | 业务 Service + `AuditService` | 使用同一数据库事务                                                               | 审计写入失败时回滚业务变更。           |
+| 需保留的拒绝与失败审计独立提交            | 业务 Service + `AuditService` | 预期业务拒绝先结束或回滚业务事务，再以独立事务记录 `DENIED`/`FAILURE`，最后返回业务错误；不得在即将回滚的事务中写入该审计。 | 审计写入失败时返回通用失败，不得假装已完成审计。 |
+| 导出成功或业务失败记录导出事件            | `AuditExportService`        | 发送 HTTP 响应前写入；业务失败审计独立提交                                                 | 任一应写审计失败时返回通用 `500 INTERNAL_ERROR`；不得返回 CSV 或原业务错误，并记录可定位的服务端错误日志。            |
+| 业务模块不得绕过 `AuditService` 写表 | 所有业务 Service                | 代码结构与评审约束                                                               | 视为实现违规。                  |
+
+- 并非所有错误都写审计：需要记录的结果、原因码及 `details` 仍以 `eventDefinitions.js` 和对应业务规范为准。凭据格式错误、高频无效请求等可按业务规范只记录脱敏运行指标，避免放大审计存储。
+- 若拒绝请求前必须保留某项安全处置（例如撤销停用账户的刷新令牌），先在事务中提交该处置，再在事务外返回拒绝错误；不能在处置写入后抛错导致回滚。
 
 ### 授权决策
 
@@ -176,6 +180,7 @@ OpenAPI 是唯一 API 契约来源：[openapi.yaml](../../backend/openapi/openap
 
 - 查询默认按 `occurredAt DESC, id DESC`；事件码精确匹配，用户名为不区分大小写的包含匹配。
 - 导出上限为环境变量 `AUDIT_EXPORT_MAX_ROWS`，默认 `10000`；超限返回 `422 AUDIT_EXPORT_LIMIT_EXCEEDED`。
+- 上述 `422` 仅在失败审计成功写入后返回；若失败审计也写入失败，返回通用 `500 INTERNAL_ERROR`，不得把原 `422` 当作已完成审计的结果返回。
 - 事件目录接口仅返回事件码、分类和摘要，不返回事件专属 Schema 或允许原因码。
 
 ## 权限与安全
@@ -192,6 +197,7 @@ OpenAPI 是唯一 API 契约来源：[openapi.yaml](../../backend/openapi/openap
 - 审计记录不提供普通业务 API 的修改或删除能力；运行账户只需 `SELECT`、`INSERT`，清理任务启用时使用受控的独立维护账户。
 - 响应、CSV 与运行日志不得包含密码、Token、验证码、授权码、异常堆栈或未脱敏敏感字段。
 - API 不接受客户端直接创建任意审计事件；`details` 仅经 `AuditService` 校验和脱敏后存储。
+- 运维 CLI 的高风险凭据恢复同样必须经 `AuditService` 写结构化事件；成功审计与密码哈希、强制改密标记及会话撤销同事务提交。事务中被拒绝的尝试应在回滚后独立提交拒绝审计。CLI 声明的操作者标识只能与工单、部署平台登录记录一起使用，不能单独作为强身份认证证据；审计不得记录临时密码、密码哈希或令牌。
 
 ## 审计与运行日志
 
@@ -208,8 +214,10 @@ OpenAPI 是唯一 API 契约来源：[openapi.yaml](../../backend/openapi/openap
 # 3. 验收标准与测试
 
 - Migration 在空测试数据库创建完整表、唯一约束和查询索引；已有但不兼容的表必须明确失败，不得静默删除数据。
-- 单元测试覆盖事件、结果、原因码、目标类型、`details` 白名单和敏感字段脱敏。
+- 单元测试覆盖事件、结果、原因码、目标类型、嵌套 `details` 白名单，以及驼峰、蛇形和连字符等敏感字段名的脱敏；断言审计记录与运行告警均不含敏感值。
 - 单元测试覆盖筛选参数、时间范围、分页、默认排序、CSV 转义与导出上限。
 - 集成测试覆盖 `401`、`403`、查询筛选、OpenAPI 响应结构及导出成功/超限/生成失败。
 - 集成测试验证导出事件在响应前写入，高风险业务变更与成功审计记录原子提交；审计写入失败时业务变更回滚。
+- 测试覆盖导出超限或生成失败后审计写入失败：不得继续返回原业务错误，必须返回通用失败且服务端留有可定位日志。
+- 集成测试验证预期业务拒绝不会抹去必需的拒绝审计，且拒绝前必须保留的安全处置已提交。
 - 查询、导出与运行日志均不得泄露敏感凭据或未经脱敏的敏感字段。

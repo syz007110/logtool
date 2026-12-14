@@ -8,6 +8,7 @@ const authConfig = getAuthConfig();
 const ACCESS_TOKEN_TTL = authConfig.accessTokenTtl;
 const REFRESH_TOKEN_TTL = authConfig.refreshTokenTtl;
 const REFRESH_TOKEN_REMEMBER_TTL = authConfig.refreshTokenRememberTtl;
+const EMERGENCY_REFRESH_TOKEN_TTL = authConfig.emergencyRefreshTokenTtl;
 
 
 function parseDurationToMs(raw, fallbackMs) {
@@ -46,9 +47,14 @@ function getRefreshTtlMs(rememberMe) {
   return parseDurationToMs(ttl, rememberMe ? 30 * 24 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000);
 }
 
-async function saveRefreshTokenRecord({ userId, rawToken, rememberMe, deviceInfo, ipAddress, transaction }) {
+function getEmergencyTtlMs() {
+  return Math.min(parseDurationToMs(EMERGENCY_REFRESH_TOKEN_TTL, 2 * 60 * 60 * 1000), getRefreshTtlMs(false));
+}
+
+async function saveRefreshTokenRecord({ userId, rawToken, rememberMe, deviceInfo, ipAddress, transaction, sessionTtlMs, sessionExpiresAt }) {
   const now = Date.now();
-  const ttlMs = getRefreshTtlMs(rememberMe);
+  const ttlMs = Math.min(getRefreshTtlMs(rememberMe), sessionTtlMs ?? Infinity, sessionExpiresAt ? new Date(sessionExpiresAt).getTime() - now : Infinity);
+  if (!Number.isFinite(ttlMs) || ttlMs < 1000) throw new Error('Session has expired');
   const expiresAt = new Date(now + ttlMs);
   const rec = await RefreshToken.create({
     user_id: userId,
@@ -61,13 +67,14 @@ async function saveRefreshTokenRecord({ userId, rawToken, rememberMe, deviceInfo
   return { record: rec, expiresAt, ttlMs };
 }
 
-function signAccessToken(payload) {
+function signAccessToken(payload, sessionTtlMs) {
   if (!authConfig.jwtSecret) throw new Error('JWT_SECRET is required');
-  return jwt.sign(payload, authConfig.jwtSecret, { expiresIn: ACCESS_TOKEN_TTL });
+  const accessTtlMs = parseDurationToMs(ACCESS_TOKEN_TTL, 15 * 60 * 1000);
+  return jwt.sign(payload, authConfig.jwtSecret, { expiresIn: Math.max(1, Math.floor(Math.min(accessTtlMs, sessionTtlMs) / 1000)) });
 }
 
-async function issueTokenPair({ userId, username, rememberMe, deviceInfo, ipAddress, transaction, mustChangePassword = false }) {
-  const accessToken = signAccessToken({ id: userId, username, mustChangePassword: !!mustChangePassword });
+async function issueTokenPair({ userId, username, rememberMe, deviceInfo, ipAddress, transaction, mustChangePassword = false, sessionVersion = 0, sessionTtlMs, sessionExpiresAt }) {
+  if (!Number.isSafeInteger(sessionVersion) || sessionVersion < 0) throw new Error('Invalid auth session version');
   const rawRefreshToken = createRawRefreshToken();
   const { record, expiresAt, ttlMs } = await saveRefreshTokenRecord({
     userId,
@@ -75,8 +82,11 @@ async function issueTokenPair({ userId, username, rememberMe, deviceInfo, ipAddr
     rememberMe,
     deviceInfo,
     ipAddress,
-    transaction
+    transaction,
+    sessionTtlMs,
+    sessionExpiresAt
   });
+  const accessToken = signAccessToken({ id: userId, username, mustChangePassword: !!mustChangePassword, sessionVersion }, ttlMs);
   return {
     accessToken,
     refreshToken: rawRefreshToken,
@@ -119,10 +129,10 @@ async function revokeUserSessions(userId, { transaction } = {}) {
   return count || 0;
 }
 
-async function rotateRefreshToken({ rawToken, userId, username, rememberMe, deviceInfo, ipAddress, mustChangePassword = false, transaction }) {
+async function rotateRefreshToken({ rawToken, userId, username, rememberMe, deviceInfo, ipAddress, mustChangePassword = false, sessionVersion = 0, transaction }) {
   const old = await findValidRefreshToken(rawToken);
   if (!old) return null;
-  const pair = await issueTokenPair({ userId, username, rememberMe, deviceInfo, ipAddress, mustChangePassword, transaction });
+  const pair = await issueTokenPair({ userId, username, rememberMe, deviceInfo, ipAddress, mustChangePassword, sessionVersion, transaction, sessionExpiresAt: old.expires_at });
   await old.update({
     revoked_at: new Date(),
     replaced_by: pair.refreshTokenId
@@ -132,6 +142,7 @@ async function rotateRefreshToken({ rawToken, userId, username, rememberMe, devi
 
 module.exports = {
   ACCESS_TOKEN_TTL,
+  getEmergencyTtlMs,
   parseRememberMe,
   issueTokenPair,
   findValidRefreshToken,

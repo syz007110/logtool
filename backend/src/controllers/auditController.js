@@ -6,7 +6,7 @@ const {
   AuditQueryValidationError,
   createAuditQueryService
 } = require('../services/auditQueryService');
-const { createAuditExportService } = require('../services/auditExportService');
+const { AuditExportAuditError, createAuditExportService } = require('../services/auditExportService');
 
 const auditQueryService = createAuditQueryService();
 const auditExportService = createAuditExportService({ queryService: auditQueryService });
@@ -48,6 +48,9 @@ async function exportAuditLogs(req, res) {
   try {
     result = await auditExportService.exportCsv(fromHttpRequest(req), body.filters || {});
   } catch (error) {
+    if (error instanceof AuditExportAuditError) {
+      return sendError(res, 500, 'INTERNAL_ERROR', '导出审计记录失败', req.requestId);
+    }
     if (error instanceof AuditQueryValidationError) {
       return sendError(res, 400, error.code, error.message, req.requestId);
     }

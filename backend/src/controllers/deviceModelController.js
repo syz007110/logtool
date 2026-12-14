@@ -1,173 +1,94 @@
-const { Op } = require('sequelize');
-const DeviceModelDict = require('../models/device_model_dict');
-const Device = require('../models/device');
-const DeviceSeriesDict = require('../models/device_series_dict');
+const { deviceModelService, DeviceModelServiceError } = require('../services/deviceModelService');
+
+function auditContextFromRequest(req) {
+  return { actor: { type: 'USER', userId: req.user?.id, username: req.user?.username }, request: { requestId: req.id, ip: req.ip, userAgent: req.headers['user-agent'] } };
+}
+
+function publicModel(record) {
+  const data = record.toJSON ? record.toJSON() : record;
+  const series = data.DeviceSeries;
+  return {
+    id: data.id,
+    name: data.device_model,
+    seriesId: data.series_id,
+    numberDigits: data.number_digits,
+    active: !!data.is_active,
+    createdAt: data.created_at,
+    updatedAt: data.updated_at,
+    series: series ? {
+      id: series.id,
+      code: series.series_code,
+      nameZh: series.series_name_zh,
+      nameEn: series.series_name_en,
+      active: !!series.is_active
+    } : undefined
+  };
+}
 
 // GET /api/device-models?search=&page=&limit=
 const listDeviceModels = async (req, res) => {
   try {
-    const { search = '', page = 1, limit = 20, includeInactive = 'true', series_id } = req.query;
-    const where = {};
-
-    // 设备管理页面默认显示所有（包括停用的），故障案例下拉只显示启用的
-    if (String(includeInactive).toLowerCase() !== 'true') {
-      where.is_active = true;
-    }
-    if (search) {
-      where.device_model = { [Op.like]: `%${search}%` };
-    }
-    if (series_id !== undefined && series_id !== null && series_id !== '') {
-      const seriesIdNum = Number(series_id);
-      if (!Number.isInteger(seriesIdNum) || seriesIdNum <= 0) {
-        return res.status(400).json({ message: 'series_id 必须为正整数' });
-      }
-      where.series_id = seriesIdNum;
-    }
-
-    const { normalizePagination, MAX_PAGE_SIZE } = require('../constants/pagination');
-    const { page: pageNum, limit: limitNum } = normalizePagination(page, limit, MAX_PAGE_SIZE.DEVICE_MODEL);
-    const offset = (pageNum - 1) * limitNum;
-
-    const { count: total, rows } = await DeviceModelDict.findAndCountAll({
-      where,
-      include: [{
-        model: DeviceSeriesDict,
-        as: 'DeviceSeries',
-        attributes: ['id', 'series_code', 'series_name_zh', 'series_name_en', 'is_active'],
-        required: false
-      }],
-      order: [['device_model', 'ASC']],
-      limit: limitNum,
-      offset
-    });
-
-    return res.json({ models: rows, total, page: pageNum, limit: limitNum });
+    const { search = '', page = 1, limit = 20, includeInactive = 'true', seriesId } = req.query;
+    const result = await deviceModelService.list({ search, page, limit, includeInactive: String(includeInactive).toLowerCase() === 'true', seriesId });
+    return res.json({ items: result.rows.map(publicModel), total: result.count, page: result.page, limit: result.limit });
   } catch (e) {
-    return res.status(500).json({ message: '获取设备型号列表失败', error: e.message });
+    if (e instanceof DeviceModelServiceError) return res.status(400).json({ code: e.code, message: e.message });
+    return res.status(500).json({ message: req.t('device.modelListFailed') });
   }
 };
 
 // POST /api/device-models
 const createDeviceModel = async (req, res) => {
   try {
-    const raw = req.body?.device_model;
-    const device_model = String(raw || '').trim();
-    const seriesIdNum = Number(req.body?.series_id);
-    if (!device_model) return res.status(400).json({ message: 'device_model 不能为空' });
-    if (!Number.isInteger(seriesIdNum) || seriesIdNum <= 0) {
-      return res.status(400).json({ message: 'series_id 必须为正整数' });
-    }
-
-    const series = await DeviceSeriesDict.findByPk(seriesIdNum);
-    if (!series) {
-      return res.status(400).json({ message: 'series_id 无效' });
-    }
-
-    const existed = await DeviceModelDict.findOne({
-      where: {
-        series_id: seriesIdNum,
-        device_model
-      }
-    });
-    if (existed) return res.status(409).json({ message: '该系列下设备型号已存在' });
-
-    const created = await DeviceModelDict.create({
-      device_model,
-      series_id: seriesIdNum,
-      is_active: true,
-      created_at: new Date(),
-      updated_at: new Date()
-    });
-
-    return res.json({ deviceModel: created, message: req.t('shared.created') });
+    const created = await deviceModelService.create({
+      seriesId: req.body?.seriesId,
+      name: req.body?.name
+    }, auditContextFromRequest(req));
+    return res.status(201).json({ item: publicModel(created), message: req.t('shared.created') });
   } catch (e) {
-    return res.status(500).json({ message: '创建设备型号失败', error: e.message });
+    if (e instanceof DeviceModelServiceError) {
+      const status = e.code === 'DEVICE_MODEL_DUPLICATE' ? 409 : e.code.endsWith('_NOT_FOUND') ? 404 : 400;
+      return res.status(status).json({ code: e.code, message: e.message });
+    }
+    return res.status(500).json({ message: req.t('device.modelCreateFailed') });
   }
 };
 
-// PUT /api/device-models/:id
-const updateDeviceModel = async (req, res) => {
+// PATCH /api/device-models/:id/status
+const updateDeviceModelStatus = async (req, res) => {
   try {
-    const { id } = req.params;
-    const record = await DeviceModelDict.findByPk(id);
-    if (!record) return res.status(404).json({ message: req.t('shared.notFound') });
-
-    const device_model = req.body?.device_model !== undefined ? String(req.body.device_model || '').trim() : undefined;
-    const is_active = req.body?.is_active !== undefined ? !!req.body.is_active : undefined;
-    const series_id = req.body?.series_id !== undefined ? Number(req.body.series_id) : undefined;
-    const currentSeriesId = record.series_id;
-    const currentDeviceModel = record.device_model;
-
-    if (device_model !== undefined && !device_model) {
-      return res.status(400).json({ message: 'device_model 不能为空' });
+    if (typeof req.body?.active !== 'boolean') {
+      return res.status(400).json({ code: 'INVALID_INPUT', message: req.t('device.modelActiveRequired') });
     }
-
-    if (series_id !== undefined) {
-      if (!Number.isInteger(series_id) || series_id <= 0) {
-        return res.status(400).json({ message: 'series_id 必须为正整数' });
-      }
-      const series = await DeviceSeriesDict.findByPk(series_id);
-      if (!series) {
-        return res.status(400).json({ message: 'series_id 无效' });
-      }
-    }
-
-    const nextSeriesId = series_id !== undefined ? series_id : currentSeriesId;
-    const nextDeviceModel = device_model !== undefined ? device_model : currentDeviceModel;
-
-    if (nextSeriesId !== currentSeriesId || nextDeviceModel !== currentDeviceModel) {
-      const existed = await DeviceModelDict.findOne({
-        where: {
-          series_id: nextSeriesId,
-          device_model: nextDeviceModel,
-          id: { [Op.ne]: record.id }
-        }
-      });
-      if (existed) return res.status(409).json({ message: '该系列下设备型号已存在' });
-    }
-
-    if (series_id !== undefined) {
-      record.series_id = series_id;
-    }
-    if (device_model !== undefined) {
-      record.device_model = device_model;
-    }
-    if (is_active !== undefined) record.is_active = is_active;
-    record.updated_at = new Date();
-    await record.save();
-
-    return res.json({ deviceModel: record, message: req.t('shared.updated') });
+    const record = await deviceModelService.setActive(req.params.id, req.body.active, auditContextFromRequest(req));
+    return res.json({ item: publicModel(record), message: req.t('shared.updated') });
   } catch (e) {
-    return res.status(500).json({ message: '更新设备型号失败', error: e.message });
+    if (e instanceof DeviceModelServiceError) {
+      const status = e.code === 'DEVICE_MODEL_NOT_FOUND' ? 404 : ['DEVICE_MODEL_DUPLICATE', 'DEVICE_MODEL_IN_USE'].includes(e.code) ? 409 : 400;
+      return res.status(status).json({ code: e.code, message: e.message });
+    }
+    return res.status(500).json({ message: req.t('device.modelUpdateFailed') });
   }
 };
 
 // DELETE /api/device-models/:id（与医院一致：有关联设备时不允许删除，可改为停用）
 const deleteDeviceModel = async (req, res) => {
   try {
-    const { id } = req.params;
-    const record = await DeviceModelDict.findByPk(id);
-    if (!record) return res.status(404).json({ message: req.t('shared.notFound') });
-
-    let inUseCount = 0;
-    if (Object.prototype.hasOwnProperty.call(Device.rawAttributes || {}, 'device_model_id')) {
-      inUseCount = await Device.count({ where: { device_model_id: record.id } });
-    }
-    if (inUseCount > 0) {
-      return res.status(409).json({ message: '该型号已有关联设备，无法删除，可改为停用' });
-    }
-
-    await record.destroy();
-    return res.json({ message: req.t('shared.deleted') });
+    await deviceModelService.remove(req.params.id, auditContextFromRequest(req));
+    return res.status(204).send();
   } catch (e) {
-    return res.status(500).json({ message: '删除设备型号失败', error: e.message });
+    if (e instanceof DeviceModelServiceError) {
+      const status = e.code === 'DEVICE_MODEL_NOT_FOUND' ? 404 : e.code === 'DEVICE_MODEL_IN_USE' ? 409 : 400;
+      return res.status(status).json({ code: e.code, message: e.message });
+    }
+    return res.status(500).json({ message: req.t('device.modelDeleteFailed') });
   }
 };
 
 module.exports = {
   listDeviceModels,
   createDeviceModel,
-  updateDeviceModel,
+  updateDeviceModelStatus,
   deleteDeviceModel
 };
 

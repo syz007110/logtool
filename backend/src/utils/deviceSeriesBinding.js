@@ -1,10 +1,50 @@
 const Device = require('../models/device');
 const DeviceModelDict = require('../models/device_model_dict');
 const DeviceSeriesDict = require('../models/device_series_dict');
+const { Op } = require('sequelize');
 
 function parseSeriesId(value) {
   const num = Number(value);
   return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+// Resolve bound logs by internal ID. A legacy number is usable only while it
+// identifies exactly one device. Batch reads also avoid querying per log entry.
+async function getLogDevices(logs, include = []) {
+  const refs = new Set();
+  const numbers = new Set();
+  for (const log of logs) {
+    if (log.device_ref_id) refs.add(log.device_ref_id);
+    else if (log.device_id) numbers.add(log.device_id);
+  }
+  if (!refs.size && !numbers.size) return new Map();
+  const devices = await Device.findAll({
+    where: { [Op.or]: [{ id: [...refs] }, { device_id: [...numbers] }] },
+    attributes: ['id', 'device_id', 'series_id'],
+    include
+  });
+  const byRef = new Map();
+  const byNumber = new Map();
+  for (const device of devices) {
+    byRef.set(device.id, device);
+    const number = device.device_id.toUpperCase();
+    byNumber.set(number, byNumber.has(number) ? null : device);
+  }
+  return new Map(logs.map(log => [Number(log.id), log.device_ref_id ? byRef.get(log.device_ref_id) : byNumber.get(log.device_id?.toUpperCase())]));
+}
+
+async function getLogSeriesIds(logs) {
+  const devices = await getLogDevices(logs);
+  return new Map(Array.from(devices, ([id, device]) => [id, device?.series_id]));
+}
+
+async function getLogSeriesCodes(logs) {
+  const ids = await getLogSeriesIds(logs);
+  const seriesIds = [...new Set([...ids.values()].filter(Boolean))];
+  if (!seriesIds.length) return new Map();
+  const series = await DeviceSeriesDict.findAll({ where: { id: seriesIds }, attributes: ['id', 'series_code'] });
+  const codes = new Map(series.map(row => [row.id, row.series_code]));
+  return new Map([...ids].map(([logId, id]) => [logId, codes.get(id)]));
 }
 
 /**
@@ -14,6 +54,7 @@ function parseSeriesId(value) {
  */
 async function ensureDeviceModelAndSeries({
   deviceId,
+  deviceRefId = null,
   deviceModelId,
   seriesId,
   required = true
@@ -84,7 +125,16 @@ async function ensureDeviceModelAndSeries({
   const resolvedModelName = String(matchedModel.device_model || '').trim();
   const resolvedModelId = Number(matchedModel.id);
 
-  const existing = await Device.findOne({ where: { device_id: normalizedDeviceId } });
+  let existing = await Device.findOne({ where: deviceRefId
+    ? { id: deviceRefId, device_id: normalizedDeviceId }
+    : { device_id: normalizedDeviceId, series_id: resolvedSeriesId } });
+  // Preserve the existing conflict/legacy-series handling when only the number is known.
+  if (!existing && deviceRefId) throw Object.assign(new Error('设备不存在'), { statusCode: 404 });
+  if (!existing) {
+    const candidates = await Device.findAll({ where: { device_id: normalizedDeviceId }, limit: 2 });
+    if (candidates.length > 1) throw Object.assign(new Error('设备编号跨系列重复，请核对系列'), { statusCode: 409 });
+    existing = candidates[0];
+  }
   if (existing) {
     const existingSeriesId = parseSeriesId(existing.series_id);
     if (existingSeriesId && existingSeriesId !== resolvedSeriesId) {
@@ -133,6 +183,9 @@ async function ensureDeviceModelAndSeries({
 }
 
 module.exports = {
+  getLogDevices,
+  getLogSeriesIds,
+  getLogSeriesCodes,
   parseSeriesId,
   ensureDeviceModelAndSeries
 };

@@ -16,9 +16,10 @@ const { AuthError } = require('./authErrors');
 function userTarget(user) { return user ? { type: 'USER', id: user.id } : null; }
 function anonymousContext(context) { return { ...context, actor: { type: 'ANONYMOUS', userId: null, username: null } }; }
 function userContext(context, user) { return { ...context, actor: { type: 'USER', userId: user.id, username: user.username } }; }
+function displayName(user) { return String(user.dingtalk_nick || '').trim() || user.username; }
 function loginResult(user, authorization, pair) {
   const mustChangePassword = !!user.must_change_password;
-  return { token: pair.accessToken, refreshToken: pair.refreshToken, refreshTokenMaxAgeMs: pair.refreshTokenMaxAgeMs, mustChangePassword, user: { id: user.id, username: user.username, email: user.email, authorization, mustChangePassword } };
+  return { token: pair.accessToken, refreshToken: pair.refreshToken, refreshTokenMaxAgeMs: pair.refreshTokenMaxAgeMs, mustChangePassword, user: { id: user.id, username: user.username, displayName: displayName(user), email: user.email, authorization, mustChangePassword } };
 }
 
 function createAuthenticationService({ UserModel = User, transaction = (fn) => sequelize.transaction(fn), authorization = getAuthorization, audit = auditService, configuration = getAuthConfiguration, loginGuard = guard, captchaVerifier = verifyCaptcha, identityClient = createDingtalkIdentityClient(), identityResolver = resolveOrCreateDingtalkUser, sessionService = sessions, credentialService = { setLocalPassword }, shouldRecordTokenReuse = shouldRecordRefreshTokenReuse } = {}) {
@@ -71,7 +72,7 @@ function createAuthenticationService({ UserModel = User, transaction = (fn) => s
     }
     await loginGuard.clearFailures(username);
     return transaction(async (tx) => {
-      const pair = await sessionService.issueTokenPair({ userId: user.id, username: user.username, rememberMe: sessionService.parseRememberMe(command.rememberMe), deviceInfo: command.deviceInfo, ipAddress: command.ip, mustChangePassword: !!user.must_change_password, transaction: tx });
+      const pair = await sessionService.issueTokenPair({ userId: user.id, username: user.username, rememberMe: emergency ? false : sessionService.parseRememberMe(command.rememberMe), sessionTtlMs: emergency ? sessionService.getEmergencyTtlMs() : undefined, deviceInfo: command.deviceInfo, ipAddress: command.ip, mustChangePassword: !!user.must_change_password, sessionVersion: user.auth_session_version || 0, transaction: tx });
       await audit.record(userContext(context, user), { eventCode, outcome: 'SUCCESS', reasonCode: null, target: userTarget(user), details }, { transaction: tx });
       return loginResult(user, authorizationResult, pair);
     });
@@ -86,17 +87,38 @@ function createAuthenticationService({ UserModel = User, transaction = (fn) => s
       await recordDenied(context, 'AUTH.DINGTALK_LOGIN', 'DINGTALK_AUTH_FAILED', null, { loginChannel: 'dingtalk', accountCreated: false });
       throw new AuthError('DINGTALK_AUTH_FAILED', 400, '钉钉登录失败');
     }
-    return transaction(async (tx) => {
-      const resolved = await identityResolver(identity, { transaction: tx, expectedCorpId: config.dingtalkCorpId });
-      if (!resolved.user.is_active) {
-        await audit.record(userContext(context, resolved.user), { eventCode: 'AUTH.DINGTALK_LOGIN', outcome: 'DENIED', reasonCode: 'ACCOUNT_INACTIVE', target: userTarget(resolved.user), details: { loginChannel: 'dingtalk', accountCreated: resolved.created } }, { transaction: tx });
-        throw new AuthError('ACCOUNT_INACTIVE', 403, '钉钉登录失败');
+    return completeDingtalkLogin(identity, command, context);
+  }
+
+  async function completeDingtalkLogin(identity, command, context) {
+    const config = configuration();
+    let deniedUser = null;
+    let deniedCreated = false;
+    try {
+      return await transaction(async (tx) => {
+        const resolved = await identityResolver(identity, { transaction: tx, expectedCorpId: config.dingtalkCorpId });
+        if (!resolved.user.is_active) {
+          deniedUser = resolved.user;
+          deniedCreated = resolved.created;
+          throw new AuthError('ACCOUNT_INACTIVE', 403, '钉钉登录失败');
+        }
+        const authorizationResult = await authorization(resolved.user.id, { transaction: tx });
+        const pair = await sessionService.issueTokenPair({ userId: resolved.user.id, username: resolved.user.username, rememberMe: sessionService.parseRememberMe(command.rememberMe), deviceInfo: command.deviceInfo, ipAddress: command.ip, mustChangePassword: false, sessionVersion: resolved.user.auth_session_version || 0, transaction: tx });
+        await audit.record(userContext(context, resolved.user), { eventCode: 'AUTH.DINGTALK_LOGIN', outcome: 'SUCCESS', reasonCode: null, target: userTarget(resolved.user), details: { loginChannel: 'dingtalk', accountCreated: resolved.created } }, { transaction: tx });
+        return loginResult(resolved.user, authorizationResult, pair);
+      });
+    } catch (error) {
+      if (deniedUser && error instanceof AuthError && error.code === 'ACCOUNT_INACTIVE') {
+        await recordDenied(context, 'AUTH.DINGTALK_LOGIN', 'ACCOUNT_INACTIVE', deniedUser, { loginChannel: 'dingtalk', accountCreated: deniedCreated });
+      } else if (error instanceof AuthError && ['DINGTALK_AUTH_FAILED', 'DINGTALK_CORP_FORBIDDEN'].includes(error.code)) {
+        await recordDingtalkDenied(context, error);
       }
-      const authorizationResult = await authorization(resolved.user.id, { transaction: tx });
-      const pair = await sessionService.issueTokenPair({ userId: resolved.user.id, username: resolved.user.username, rememberMe: sessionService.parseRememberMe(command.rememberMe), deviceInfo: command.deviceInfo, ipAddress: command.ip, mustChangePassword: false, transaction: tx });
-      await audit.record(userContext(context, resolved.user), { eventCode: 'AUTH.DINGTALK_LOGIN', outcome: 'SUCCESS', reasonCode: null, target: userTarget(resolved.user), details: { loginChannel: 'dingtalk', accountCreated: resolved.created } }, { transaction: tx });
-      return loginResult(resolved.user, authorizationResult, pair);
-    });
+      throw error;
+    }
+  }
+
+  async function recordDingtalkDenied(context, error) {
+    await recordDenied(context, 'AUTH.DINGTALK_LOGIN', error?.code === 'DINGTALK_CORP_FORBIDDEN' ? 'DINGTALK_CORP_FORBIDDEN' : 'DINGTALK_AUTH_FAILED', null, { loginChannel: 'dingtalk', accountCreated: false });
   }
 
   async function refresh(rawRefreshToken, command, context) {
@@ -110,13 +132,15 @@ function createAuthenticationService({ UserModel = User, transaction = (fn) => s
       }
       throw new AuthError('UNAUTHORIZED', 401, '会话已失效');
     }
-    return transaction(async (tx) => {
+    const result = await transaction(async (tx) => {
       const user = await UserModel.findByPk(record.user_id, { transaction: tx, lock: tx.LOCK.UPDATE });
-      if (!user || !user.is_active) { if (user) await sessionService.revokeUserSessions(user.id, { transaction: tx }); throw new AuthError('ACCOUNT_INACTIVE', 403, '账户不可用'); }
-      const pair = await sessionService.rotateRefreshToken({ rawToken: rawRefreshToken, userId: user.id, username: user.username, rememberMe: !!record.remember_me, deviceInfo: command.deviceInfo, ipAddress: command.ip, mustChangePassword: !!user.must_change_password, transaction: tx });
+      if (!user || !user.is_active) { await sessionService.revokeUserSessions(record.user_id, { transaction: tx }); return { denied: true }; }
+      const pair = await sessionService.rotateRefreshToken({ rawToken: rawRefreshToken, userId: user.id, username: user.username, rememberMe: !!record.remember_me, deviceInfo: command.deviceInfo, ipAddress: command.ip, mustChangePassword: !!user.must_change_password, sessionVersion: user.auth_session_version || 0, transaction: tx });
       if (!pair) throw new AuthError('UNAUTHORIZED', 401, '会话已失效');
       return { token: pair.accessToken, refreshToken: pair.refreshToken, refreshTokenMaxAgeMs: pair.refreshTokenMaxAgeMs };
     });
+    if (result.denied) throw new AuthError('ACCOUNT_INACTIVE', 403, '账户不可用');
+    return result;
   }
 
   async function logout(rawRefreshToken, context) {
@@ -130,29 +154,42 @@ function createAuthenticationService({ UserModel = User, transaction = (fn) => s
   }
 
   async function completeInitialPassword(userId, password, command, context) {
-    return transaction(async (tx) => {
-      const user = await UserModel.findByPk(userId, { transaction: tx, lock: tx.LOCK.UPDATE });
-      if (!user) throw new AuthError('UNAUTHORIZED', 401, '未登录');
-      if (!user.must_change_password) throw new AuthError('PASSWORD_CHANGE_NOT_REQUIRED', 403, '无需修改初始密码');
-      try { await credentialService.setLocalPassword(user.id, password, { transaction: tx }); } catch (error) {
-        if (error instanceof AuthError && error.code === 'PASSWORD_POLICY_VIOLATION') await audit.record(userContext(context, user), { eventCode: 'AUTH.INITIAL_PASSWORD_CHANGED', outcome: 'DENIED', reasonCode: error.code, target: userTarget(user), details: {} }, { transaction: tx });
-        throw error;
+    let deniedUser = null;
+    try {
+      return await transaction(async (tx) => {
+        const user = await UserModel.findByPk(userId, { transaction: tx, lock: tx.LOCK.UPDATE });
+        if (!user) throw new AuthError('UNAUTHORIZED', 401, '未登录');
+        if (!user.must_change_password) throw new AuthError('PASSWORD_CHANGE_NOT_REQUIRED', 403, '无需修改初始密码');
+        const currentSession = await sessionService.findRefreshToken(command.rawRefreshToken, { transaction: tx });
+        if (!currentSession || currentSession.user_id !== user.id || currentSession.revoked_at || currentSession.expires_at <= new Date()) throw new AuthError('UNAUTHORIZED', 401, '会话已失效');
+        try { await credentialService.setLocalPassword(user.id, password, { transaction: tx }); } catch (error) {
+          if (error instanceof AuthError && error.code === 'PASSWORD_POLICY_VIOLATION') deniedUser = user;
+          throw error;
+        }
+        const nextSessionVersion = (user.auth_session_version || 0) + 1;
+        await user.update({ auth_session_version: nextSessionVersion }, { transaction: tx });
+        await sessionService.revokeUserSessions(user.id, { transaction: tx });
+        const pair = await sessionService.issueTokenPair({ userId: user.id, username: user.username, rememberMe: !!currentSession.remember_me, sessionExpiresAt: currentSession.expires_at, deviceInfo: command.deviceInfo, ipAddress: command.ip, mustChangePassword: false, sessionVersion: nextSessionVersion, transaction: tx });
+        await audit.record(userContext(context, user), { eventCode: 'AUTH.INITIAL_PASSWORD_CHANGED', outcome: 'SUCCESS', reasonCode: null, target: userTarget(user), details: {} }, { transaction: tx });
+        return { token: pair.accessToken, refreshToken: pair.refreshToken, refreshTokenMaxAgeMs: pair.refreshTokenMaxAgeMs };
+      });
+    } catch (error) {
+      if (deniedUser && error instanceof AuthError && error.code === 'PASSWORD_POLICY_VIOLATION') {
+        await audit.record(userContext(context, deniedUser), { eventCode: 'AUTH.INITIAL_PASSWORD_CHANGED', outcome: 'DENIED', reasonCode: error.code, target: userTarget(deniedUser), details: {} });
       }
-      await sessionService.revokeUserSessions(user.id, { transaction: tx });
-      const pair = await sessionService.issueTokenPair({ userId: user.id, username: user.username, rememberMe: sessionService.parseRememberMe(command.rememberMe), deviceInfo: command.deviceInfo, ipAddress: command.ip, mustChangePassword: false, transaction: tx });
-      await audit.record(userContext(context, user), { eventCode: 'AUTH.INITIAL_PASSWORD_CHANGED', outcome: 'SUCCESS', reasonCode: null, target: userTarget(user), details: {} }, { transaction: tx });
-      return { token: pair.accessToken, refreshToken: pair.refreshToken, refreshTokenMaxAgeMs: pair.refreshTokenMaxAgeMs };
-    });
+      throw error;
+    }
   }
 
-  async function getAuthenticatedUser(userId) {
+  async function getAuthenticatedUser(userId, { tokenVersion } = {}) {
     const user = await UserModel.findByPk(userId);
     if (!user || !user.is_active) throw new AuthError('FORBIDDEN', 403, '账户不可用');
+    if (tokenVersion !== undefined && (!Number.isSafeInteger(tokenVersion) || tokenVersion !== (user.auth_session_version || 0))) throw new AuthError('UNAUTHORIZED', 401, '会话已失效');
     const authorizationResult = await authorization(user.id);
-    return { id: user.id, username: user.username, email: user.email, mustChangePassword: !!user.must_change_password, authorization: authorizationResult };
+    return { id: user.id, username: user.username, displayName: displayName(user), email: user.email, mustChangePassword: !!user.must_change_password, authorization: authorizationResult };
   }
 
-  return { loginLocal: (command, context) => passwordLogin(command, context), loginEmergency: (command, context) => passwordLogin(command, context, { emergency: true }), loginDingtalk, refresh, logout, completeInitialPassword, getAuthenticatedUser, getLoginOptions: () => { const c = configuration(); return { dingtalkEnabled: c.dingtalkEnabled, localLoginEnabled: c.localLoginEnabled, emergencyLoginEnabled: true }; } };
+  return { loginLocal: (command, context) => passwordLogin(command, context), loginEmergency: (command, context) => passwordLogin(command, context, { emergency: true }), loginDingtalk, completeDingtalkLogin, recordDingtalkDenied, refresh, logout, completeInitialPassword, getAuthenticatedUser, getLoginOptions: () => { const c = configuration(); return { dingtalkEnabled: c.dingtalkEnabled, dingtalkClientId: c.dingtalkEnabled ? c.dingtalkClientId : null, dingtalkCorpId: c.dingtalkEnabled ? c.dingtalkCorpId : null, localLoginEnabled: c.localLoginEnabled, emergencyLoginEnabled: true }; } };
 }
 
 module.exports = { createAuthenticationService, authenticationService: createAuthenticationService() };

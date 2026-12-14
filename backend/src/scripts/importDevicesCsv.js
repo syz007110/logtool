@@ -6,7 +6,7 @@
  *   key_value, valid_from_date, valid_to_date
  *
  * 规则：
- * - 设备：按 device_id upsert（写 device_model_id / series_id，不写 devices.device_key）
+ * - 设备：按系列和设备编号 upsert
  * - 密钥：写入 device_keys；日期自动补到小时（YYYY-MM-DD → YYYY-MM-DD 00:00:00）
  * - 同一设备多行密钥按 valid_from 排序；若前一条结束为空且后一条起始更晚，自动收窄前一条终止到后一条起始
  * - 仍交叉则报错跳过该设备密钥（设备行仍可创建）
@@ -35,17 +35,17 @@ for (const envPath of envCandidates) {
 const { sequelize } = require('../models');
 const { defineAssociations } = require('../models/associations');
 const Device = require('../models/device');
-const DeviceKey = require('../models/deviceKey');
 const DeviceModelDict = require('../models/device_model_dict');
 const {
-  addDeviceKey,
+  importDeviceKeys,
   formatDateTimeHour,
   floorToHour,
   rangesOverlap
 } = require('../services/deviceKeyService');
 const { validateDeviceId } = require('../utils/deviceIdExtractor');
-
-const MAC_RE = /^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$/;
+const { validateMacAddress } = require('../utils/deviceKeyFormat');
+const csvParser = require('csv-parser');
+const { Readable } = require('node:stream');
 
 function parseArgs(argv) {
   const get = (flag) => {
@@ -60,46 +60,13 @@ function parseArgs(argv) {
   };
 }
 
-function parseCsv(text) {
-  const normalized = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines = normalized.split('\n').filter((l) => l.trim() !== '');
-  if (lines.length < 2) return [];
-
-  const headers = splitCsvLine(lines[0]).map((h) => h.trim());
-  return lines.slice(1).map((line, idx) => {
-    const cols = splitCsvLine(line);
-    const row = { __line: idx + 2 };
-    headers.forEach((h, i) => {
-      row[h] = (cols[i] ?? '').trim();
-    });
-    return row;
-  });
-}
-
-function splitCsvLine(line) {
-  const out = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        cur += '"';
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-      continue;
-    }
-    if (ch === ',' && !inQuotes) {
-      out.push(cur);
-      cur = '';
-      continue;
-    }
-    cur += ch;
+async function parseCsv(text) {
+  const rows = [];
+  const stream = Readable.from([text]).pipe(csvParser({ mapHeaders: ({ header }) => header.trim(), mapValues: ({ value }) => value.trim() }));
+  for await (const row of stream) {
+    if (Object.values(row).some(Boolean)) rows.push({ ...row, __line: rows.length + 2 });
   }
-  out.push(cur);
-  return out;
+  return rows;
 }
 
 function normalizeDateTime(value, { required = false, label = '时间' } = {}) {
@@ -118,16 +85,18 @@ function normalizeDateTime(value, { required = false, label = '时间' } = {}) {
 function prepareDeviceKeyPlan(rows) {
   const byDevice = new Map();
   for (const row of rows) {
-    const list = byDevice.get(row.device_id) || [];
+    const identity = JSON.stringify([row.series_id, row.device_id]);
+    const list = byDevice.get(identity) || [];
     list.push(row);
-    byDevice.set(row.device_id, list);
+    byDevice.set(identity, list);
   }
 
   const plans = [];
   const warnings = [];
 
-  for (const [deviceId, deviceRows] of byDevice.entries()) {
+  for (const deviceRows of byDevice.values()) {
     const first = deviceRows[0];
+    const deviceId = first.device_id;
     const keys = deviceRows
       .filter((r) => (r.key_value || '').trim())
       .map((r) => {
@@ -157,7 +126,7 @@ function prepareDeviceKeyPlan(rows) {
       if (cur.valid_to_date == null || rangesOverlap(cur.valid_from_date, cur.valid_to_date, next.valid_from_date, next.valid_to_date)) {
         if (cur.valid_to_date == null || floorToHour(cur.valid_to_date).getTime() > nextFrom) {
           warnings.push(
-            `设备 ${deviceId}: 自动收窄密钥 ${cur.key_value} 终止时间为 ${next.valid_from_date}（原行 ${cur.line}）`
+            `设备 ${deviceId}: 自动收窄密钥终止时间为 ${next.valid_from_date}（原行 ${cur.line}）`
           );
           cur.valid_to_date = next.valid_from_date;
         }
@@ -168,7 +137,7 @@ function prepareDeviceKeyPlan(rows) {
     for (let i = 0; i < keys.length; i++) {
       for (let j = i + 1; j < keys.length; j++) {
         if (rangesOverlap(keys[i].valid_from_date, keys[i].valid_to_date, keys[j].valid_from_date, keys[j].valid_to_date)) {
-          overlapError = `设备 ${deviceId}: 密钥区间仍交叉（${keys[i].key_value} vs ${keys[j].key_value}）`;
+          overlapError = `设备 ${deviceId}: 密钥区间仍交叉（行 ${keys[i].line}/${keys[j].line}）`;
         }
       }
     }
@@ -194,8 +163,8 @@ async function ensureModel(deviceModel, seriesId, { ensureModels, dryRun }) {
   });
   if (row) return row;
 
-  // 兼容：仅按型号查（历史数据可能未绑系列）
-  row = await DeviceModelDict.findOne({ where: { device_model: deviceModel } });
+  // 只兼容尚未绑定系列的历史型号，绝不复用其他系列的同名型号。
+  row = await DeviceModelDict.findOne({ where: { device_model: deviceModel, series_id: null } });
   if (row) {
     if (!row.series_id && ensureModels && !dryRun) {
       await row.update({ series_id: seriesId, updated_at: new Date() });
@@ -217,17 +186,15 @@ async function ensureModel(deviceModel, seriesId, { ensureModels, dryRun }) {
   });
 }
 
-async function upsertDevice(plan, { dryRun }) {
-  const existing = await Device.findOne({ where: { device_id: plan.device_id } });
+async function upsertDevice(plan, { dryRun, ensureModels }) {
+  const existing = await Device.findOne({ where: { device_id: plan.device_id, series_id: plan.series_id } });
   if (dryRun) {
     return { created: !existing, device: existing };
   }
-  const modelRow = await ensureModel(plan.device_model, plan.series_id, { dryRun: false, ensureModels: true });
+  const modelRow = await ensureModel(plan.device_model, plan.series_id, { dryRun, ensureModels });
   if (existing) {
     existing.series_id = modelRow?.series_id ?? plan.series_id ?? existing.series_id;
-    if (Object.prototype.hasOwnProperty.call(existing, 'device_model_id')) {
-      existing.device_model_id = modelRow?.id ?? existing.device_model_id ?? null;
-    }
+    existing.device_model_id = modelRow.id;
     existing.updated_at = new Date();
     await existing.save();
     return { created: false, device: existing };
@@ -253,7 +220,7 @@ async function main() {
   defineAssociations();
   await sequelize.authenticate();
 
-  const rows = parseCsv(fs.readFileSync(filePath, 'utf8'));
+  const rows = await parseCsv(fs.readFileSync(filePath, 'utf8'));
   console.log(`读取 ${rows.length} 行: ${filePath}`);
   console.log(`模式: ${args.dryRun ? 'dry-run' : '写入'}${args.ensureModels ? ' + ensure-models' : ''}${args.replaceKeys ? ' + replace-keys' : ''}`);
 
@@ -262,8 +229,8 @@ async function main() {
     if (!validateDeviceId(row.device_id || '')) {
       errors.push(`行 ${row.__line}: 非法 device_id=${row.device_id}`);
     }
-    if ((row.key_value || '').trim() && !MAC_RE.test(row.key_value.trim())) {
-      errors.push(`行 ${row.__line}: 非法 key_value=${row.key_value}`);
+    if ((row.key_value || '').trim() && !validateMacAddress(row.key_value)) {
+      errors.push(`行 ${row.__line}: 密钥格式无效`);
     }
   }
   if (errors.length) {
@@ -285,7 +252,7 @@ async function main() {
 
   for (const plan of plans) {
     try {
-      const { created } = await upsertDevice(plan, args);
+      const { created, device } = await upsertDevice(plan, args);
       if (created) deviceCreated += 1;
       else deviceUpdated += 1;
 
@@ -296,43 +263,11 @@ async function main() {
         continue;
       }
 
-      if (!args.dryRun && args.replaceKeys) {
-        await DeviceKey.destroy({ where: { device_id: plan.device_id } });
-      }
-
-      for (const key of plan.keys) {
-        if (args.dryRun) {
-          keysCreated += 1;
-          continue;
-        }
-
-        if (!args.replaceKeys) {
-          const existed = await DeviceKey.findOne({
-            where: {
-              device_id: plan.device_id,
-              key_value: key.key_value,
-              valid_from_date: key.valid_from_date
-            }
-          });
-          if (existed) {
-            keysSkipped += 1;
-            continue;
-          }
-        }
-
-        await addDeviceKey(
-          plan.device_id,
-          key.key_value,
-          key.valid_from_date,
-          key.valid_to_date,
-          'imported from csv',
-          0,
-          null
-        );
-        keysCreated += 1;
-      }
+      const inserted = args.dryRun ? plan.keys.length : await importDeviceKeys(device.id, plan.keys, args.replaceKeys);
+      keysCreated += inserted;
+      keysSkipped += plan.keys.length - inserted;
     } catch (e) {
-      console.error(`✖ 设备 ${plan.device_id} 失败:`, e.message);
+      console.error(`✖ 设备 ${plan.device_id} 失败:`, e.name?.startsWith('Sequelize') ? e.name : e.message);
       devicesKeyFailed += 1;
     }
   }
@@ -349,7 +284,7 @@ async function main() {
 }
 
 main().catch(async (err) => {
-  console.error(err);
+  console.error(err.name?.startsWith('Sequelize') ? err.name : err.message);
   try { await sequelize.close(); } catch (_) { /* ignore */ }
   process.exit(1);
 });

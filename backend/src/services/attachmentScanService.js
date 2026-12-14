@@ -3,8 +3,7 @@ const path = require('path');
 const { randomUUID } = require('crypto');
 
 const ArchiveProcessor = require('../utils/archiveProcessor');
-const { extractMacFromSystemInfo, validateMacAddress, normalizeMacAddress } = require('../utils/systemInfoParser');
-const { findDeviceIdByKeyValue } = require('./deviceKeyService');
+const { extractMacFromSystemInfo, validateMacAddress } = require('../utils/systemInfoParser');
 const { resolveAttachmentSourcePath } = require('./agentLogUploadHelper');
 const { getOssClient } = require('../config/agentAssetStorage');
 const {
@@ -19,6 +18,8 @@ const {
 } = require('./attachmentScanHelper');
 const { SCAN_WORKSPACE_ROOT } = require('../config/agentScanWorkspace');
 const { resolveAttachmentUploadPreparation } = require('./attachmentUploadPreparationResolver');
+const { saveScanKey } = require('./attachmentScanKey');
+const { taskAuditContext } = require('../audit/taskAuditContext');
 const MAX_SCAN_DEPTH = 3;
 
 function ensureDir(dirPath) {
@@ -97,10 +98,7 @@ async function inspectFile(filePath, rootName, relativePath, scanState, attachme
     scanState.systemInfoFound += 1;
     const mac = extractMacFromSystemInfo(filePath);
     if (mac && validateMacAddress(mac)) {
-      const normalized = normalizeMacAddress(mac);
-      scanState.detectedKeys.push({ value: normalized, source: 'systeminfo' });
-      const reverseDeviceId = await findDeviceIdByKeyValue(normalized);
-      if (reverseDeviceId) scanState.deviceIdCandidates.add(String(reverseDeviceId).toUpperCase());
+      scanState.detectedKeys.push({ value: mac, source: 'systeminfo' });
     }
     return;
   }
@@ -178,6 +176,9 @@ async function scanAttachmentsForMessage(request = {}) {
       }
     }
 
+    const detected = [...new Set(scanState.detectedKeys.map(item => item.value))];
+    const supplied = scanState.explicitKey || (detected.length === 1 ? detected[0] : null);
+    const keySourceRef = await saveScanKey(workspaceDir, supplied);
     return resolveAttachmentUploadPreparation({
       files: scanState.logs.map((log) => ({
         sourceFilePath: log.filePath,
@@ -186,9 +187,9 @@ async function scanAttachmentsForMessage(request = {}) {
         deviceIdHint: log.deviceIdHint || ''
       })),
       explicitDeviceId: scanState.explicitDeviceId,
-      explicitDecryptKey: scanState.explicitKey,
-      deviceIdCandidates: Array.from(scanState.deviceIdCandidates),
-      detectedKeys: scanState.detectedKeys
+      auditContext: taskAuditContext(request.user?.id, request.requestId),
+      keySourceRef,
+      deviceIdCandidates: Array.from(scanState.deviceIdCandidates)
     });
   } finally {
     // 保留扫描工作区，供后续日志上传复用 sourceFilePath。

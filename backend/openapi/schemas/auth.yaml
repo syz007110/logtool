@@ -1,8 +1,10 @@
 LoginOptions:
   type: object
-  required: [dingtalkEnabled, localLoginEnabled, emergencyLoginEnabled]
+  required: [dingtalkEnabled, dingtalkClientId, dingtalkCorpId, localLoginEnabled, emergencyLoginEnabled]
   properties:
     dingtalkEnabled: { type: boolean }
+    dingtalkClientId: { type: [string, 'null'], description: 钉钉 JSAPI 所需的公开应用标识；不包含密钥 }
+    dingtalkCorpId: { type: [string, 'null'], description: 钉钉 JSAPI 所需的企业标识 }
     localLoginEnabled: { type: boolean }
     emergencyLoginEnabled: { type: boolean }
 LocalLoginRequest:
@@ -20,12 +22,24 @@ DingtalkLoginRequest:
   properties:
     authCode: { type: string, minLength: 1, maxLength: 4096, writeOnly: true }
     rememberMe: { type: boolean, default: false }
+DingtalkQrSession:
+  type: object
+  required: [authorizationUrl, expiresIn]
+  properties:
+    authorizationUrl: { type: string, format: uri }
+    expiresIn: { type: integer, minimum: 60, maximum: 600 }
+DingtalkQrStatus:
+  type: object
+  required: [status]
+  properties:
+    status: { type: string, enum: [pending, processing, ready, expired] }
 AuthenticatedUser:
   type: object
-  required: [id, username, authorization, mustChangePassword]
+  required: [id, username, displayName, authorization, mustChangePassword]
   properties:
     id: { type: integer }
     username: { type: string }
+    displayName: { type: string, description: 展示名称；钉钉昵称非空时使用昵称，否则使用账号用户名；不作为身份标识 }
     email: { type: [string, 'null'] }
     mustChangePassword: { type: boolean }
     authorization: { $ref: ./rbac.yaml#/Authorization }

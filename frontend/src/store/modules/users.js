@@ -113,15 +113,6 @@ const actions = {
     } catch (error) {
       throw error
     }
-  },
-
-  async assignUserRole ({ commit }, { userId, roleId }) {
-    try {
-      const response = await api.users.assignRole(userId, roleId)
-      return response
-    } catch (error) {
-      throw error
-    }
   }
 }
 

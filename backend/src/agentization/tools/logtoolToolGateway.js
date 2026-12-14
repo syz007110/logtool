@@ -5,9 +5,11 @@ const {
   validateArgumentsAgainstParameters
 } = require('./registry/toolRegistrySchema');
 const { getToolHandler, getToolHandlerByExecution } = require('./handlers');
+const { toolAllowedForPermissions, toolAllowsPermissionBypassForChannel: canBypassForChannel } = require('./toolSchemaBuilder');
 const http = require('http');
 const https = require('https');
 const { URL } = require('url');
+const { maskDeviceKeys, redactKeyMetadata } = require('../../utils/deviceKeyFormat');
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
@@ -45,17 +47,8 @@ function extractUserPermissions(request = {}) {
   return null;
 }
 
-function normalizeChannelType(channelType) {
-  return String(channelType || '').trim().toLowerCase();
-}
-
 function toolAllowsPermissionBypassForChannel(tool, request = {}) {
-  const channelType = normalizeChannelType(request?.channel?.type);
-  if (!channelType) return false;
-  const channels = Array.isArray(tool?.security?.permissionBypassChannels)
-    ? tool.security.permissionBypassChannels
-    : [];
-  return channels.some((item) => normalizeChannelType(item) === channelType);
+  return canBypassForChannel(tool, request?.channel?.type);
 }
 
 function normalizeExecution(tool = {}) {
@@ -307,18 +300,12 @@ function createLogtoolToolGateway() {
     },
 
     enforceToolPermission(tool, request) {
-      if (toolAllowsPermissionBypassForChannel(tool, request)) return;
-      const requiredPermission = String(tool?.security?.requiredPermissions?.[0] || '').trim();
-      if (!requiredPermission) return;
-      const rawPermissions = extractUserPermissions(request);
-      if (!Array.isArray(rawPermissions)) return;
-      const perms = new Set(rawPermissions);
-      if (!perms.has(requiredPermission)) {
-        const err = new Error(`permission denied for tool: ${requiredPermission}`);
-        err.code = 'TOOL_PERMISSION_DENIED';
-        err.requiredPermission = requiredPermission;
-        throw err;
-      }
+      if (toolAllowedForPermissions(tool, extractUserPermissions(request), request?.channel?.type)) return;
+      const requiredPermission = tool.security.requiredPermissions[0];
+      const err = new Error(`permission denied for tool: ${requiredPermission}`);
+      err.code = 'TOOL_PERMISSION_DENIED';
+      err.requiredPermission = requiredPermission;
+      throw err;
     },
 
     async executeWithPolicy({ toolName, args, request, orchestratorResult, tool }) {
@@ -383,7 +370,7 @@ function createLogtoolToolGateway() {
           data: null,
           error: {
             code: String(error?.code || 'TOOL_EXECUTION_FAILED'),
-            message: String(error?.message || error || 'tool execution failed')
+            message: maskDeviceKeys(String(error?.message || error || 'tool execution failed'))
           }
         });
         const isArgError = [
@@ -410,12 +397,12 @@ function createLogtoolToolGateway() {
         delivery: gatewayOutcome?.delivery || 'immediate',
         taskId: gatewayOutcome?.deferred?.taskId || null,
         deferredEvent: gatewayOutcome?.deferred?.event || null,
-        debugMeta: {
+        debugMeta: redactKeyMetadata({
           ...(out?.debugMeta || {}),
           toolResult,
           turnResult,
           toolCallId: toolCall?.id || null
-        }
+        })
       };
     }
   };

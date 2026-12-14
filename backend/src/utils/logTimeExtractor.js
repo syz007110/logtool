@@ -45,7 +45,7 @@ function extractTimeFromFileName(fileName) {
     const date = new Date(year, month, day, hour, minute);
     if (date.getFullYear() !== year || 
         date.getMonth() !== month || 
-        date.getDate() !== day) {
+        date.getDate() !== day || date.getHours() !== hour || date.getMinutes() !== minute) {
       return null;
     }
 
@@ -142,9 +142,11 @@ function parseEntryTimestamp(raw) {
 }
 
 /**
- * 写回 device_keys 用的日志时间：优先解密后第一条日志时间
+ * 写回与取钥使用同一文件小时；兼容没有标准文件名的旧任务。
  */
 function resolveWritebackLogTime({ entries, fallbackIso, fileName } = {}) {
+  const fromFile = extractTimeFromFileName(fileName);
+  if (fromFile) return fromFile;
   const first = Array.isArray(entries) && entries.length > 0 ? entries[0] : null;
   const fromEntry = first ? parseEntryTimestamp(first.timestamp) : null;
   if (fromEntry) return fromEntry;
@@ -154,7 +156,7 @@ function resolveWritebackLogTime({ entries, fallbackIso, fileName } = {}) {
     if (!Number.isNaN(fromIso.getTime())) return fromIso;
   }
 
-  return extractTimeFromFileName(fileName) || new Date();
+  return new Date();
 }
 
 function extractLogTime(fileName, content = null, key = null) {

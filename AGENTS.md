@@ -7,6 +7,19 @@
 - 新增或修改业务规则：补充相应单元测试
 - 跨模块、事务、鉴权或数据持久化的关键场景：补充集成测试，集成测试使用测试数据库和测试环境，
 
+# 数据库 Migration 与生产快照验证要求
+- 所有数据库结构、约束、索引、目录数据和数据修复必须通过版本化 Migration 完成；禁止依赖手工生产 SQL、`sequelize.sync` 或启动时自动补表。
+- 生产快照基线位于 `infrastructure/database/productionData/`，仅用于本地隔离验证。任何开发、测试或 Agent 操作不得连接生产数据库，也不得把生产凭据写入仓库、脚本或测试环境。
+- 每个涉及数据库的变更，在声明完成前必须按以下顺序验证：
+  1. 使用 `scripts/restore-production-snapshot.sh` 将 MySQL 和 PostgreSQL 快照恢复到专用 `logtool-snapshot` 容器；
+  2. 按版本顺序执行全部 MySQL Migration，并执行 PostgreSQL 结构/数据 Migration；任何一步失败都不得继续测试或标记完成；
+  3. 运行对应单元测试、HTTP 集成测试和跨库关键场景测试；
+  4. 使用 `scripts/reset-to-production-snapshot.sh` 恢复到干净快照后再重复验证，确认 Migration 可重复执行且测试数据不会污染下一轮。
+- 推荐使用 `bash scripts/test-from-production-snapshot.sh` 作为完整验证入口；使用 `bash scripts/report-snapshot-migration-issues.sh` 查看阻断迁移的问题清单。
+- Migration 必须 fail-closed：遇到无法唯一回填、孤儿引用、重复数据、时间区间冲突或约束不满足时应终止并输出修复清单，不得猜测、静默覆盖或自动删除未列入白名单的数据。
+- 破坏性数据清理必须单独建立前向 Migration，记录预期主键白名单、删除数量和执行记录；不得通过普通结构 Migration 顺带删除业务数据。
+- `AGENTS.md` 是执行规范，不是运行时强制机制；CI 或发布前检查必须实际调用快照恢复、Migration 和测试脚本，不能仅以文档审阅代替验证。
+
 # 审计功能要求
 - 所有 审计通过 `AuditService` 写入，不得由业务模块直接操作 `audit_logs`；审计字段和脱敏规则遵循 `audit.md`。
 - `backend/src/audit/eventDefinitions.js` 是事件定义的唯一实现来源，负责维护事件的分类、摘要、目标类型与策略、允许的结果和原因码，以及 `details` 的 JSON Schema 白名单；

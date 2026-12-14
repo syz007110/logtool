@@ -1,4 +1,5 @@
 const { logOperation } = require('../../utils/operationLogger');
+const { maskDeviceKeys } = require('../../utils/deviceKeyFormat');
 const { extractTokenUsageFromLoopTrace } = require('../session/conversationTurnKeys');
 
 function normalizeText(value) {
@@ -65,7 +66,7 @@ function fireAndForgetAgentAuditLog(payload) {
       await writeAgentAuditLog(payload);
     })
     .catch((err) => {
-      console.warn('[agent-audit] logOperation failed (ignored):', err?.message || err);
+      console.warn('[agent-audit] logOperation failed (ignored):', maskDeviceKeys(err?.message || err));
     });
 }
 

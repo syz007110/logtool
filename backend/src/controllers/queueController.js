@@ -4,6 +4,13 @@
  */
 
 const queueManager = require('../services/queueManager');
+const { maskDeviceKeys, redactKeyMetadata } = require('../utils/deviceKeyFormat');
+
+function queueError(res, message, error) {
+  const reason = maskDeviceKeys(error.message);
+  console.error(`[队列控制器] ${message}:`, reason);
+  return res.status(500).json({ success: false, message, error: reason });
+}
 
 /**
  * 获取所有队列状态
@@ -18,12 +25,7 @@ const getQueueStatus = async (req, res) => {
       timestamp: new Date().toISOString()
     });
   } catch (error) {
-    console.error('[队列控制器] 获取队列状态失败:', error);
-    res.status(500).json({
-      success: false,
-      message: '获取队列状态失败',
-      error: error.message
-    });
+    return queueError(res, '获取队列状态失败', error);
   }
 };
 
@@ -38,10 +40,9 @@ const getQueueStatusByName = async (req, res) => {
     if (!queue) {
       return res.status(404).json({
         success: false,
-        message: `队列 ${queueName} 不存在`
+        message: `队列 ${maskDeviceKeys(queueName)} 不存在`
       });
     }
-
     const waiting = await queue.getWaiting();
     const active = await queue.getActive();
     const completed = await queue.getCompleted();
@@ -68,7 +69,7 @@ const getQueueStatusByName = async (req, res) => {
         failed: failed.map(job => ({
           id: job.id,
           data: job.data,
-          failedAt: job.failedOn,
+          failedAt: job.finishedOn,
           error: job.failedReason
         }))
       }
@@ -76,16 +77,11 @@ const getQueueStatusByName = async (req, res) => {
     
     res.json({
       success: true,
-      data: status,
+      data: redactKeyMetadata(status),
       timestamp: new Date().toISOString()
     });
   } catch (error) {
-    console.error('[队列控制器] 获取队列状态失败:', error);
-    res.status(500).json({
-      success: false,
-      message: '获取队列状态失败',
-      error: error.message
-    });
+    return queueError(res, '获取队列状态失败', error);
   }
 };
 
@@ -105,12 +101,7 @@ const cleanQueue = async (req, res) => {
       data: { queueName, grace, type }
     });
   } catch (error) {
-    console.error('[队列控制器] 清理队列失败:', error);
-    res.status(500).json({
-      success: false,
-      message: '清理队列失败',
-      error: error.message
-    });
+    return queueError(res, '清理队列失败', error);
   }
 };
 
@@ -128,12 +119,7 @@ const pauseQueue = async (req, res) => {
       message: `队列 ${queueName} 已暂停`
     });
   } catch (error) {
-    console.error('[队列控制器] 暂停队列失败:', error);
-    res.status(500).json({
-      success: false,
-      message: '暂停队列失败',
-      error: error.message
-    });
+    return queueError(res, '暂停队列失败', error);
   }
 };
 
@@ -151,12 +137,7 @@ const resumeQueue = async (req, res) => {
       message: `队列 ${queueName} 已恢复`
     });
   } catch (error) {
-    console.error('[队列控制器] 恢复队列失败:', error);
-    res.status(500).json({
-      success: false,
-      message: '恢复队列失败',
-      error: error.message
-    });
+    return queueError(res, '恢复队列失败', error);
   }
 };
 
@@ -171,7 +152,7 @@ const getQueueBySource = async (req, res) => {
     if (!queue) {
       return res.status(404).json({
         success: false,
-        message: `未找到来源 ${source} 对应的队列`
+        message: `未找到来源 ${maskDeviceKeys(source)} 对应的队列`
       });
     }
 
@@ -183,7 +164,7 @@ const getQueueBySource = async (req, res) => {
     res.json({
       success: true,
       data: {
-        source,
+        source: maskDeviceKeys(source),
         queueName: queue.name,
         waiting: waiting.length,
         active: active.length,
@@ -194,12 +175,7 @@ const getQueueBySource = async (req, res) => {
       timestamp: new Date().toISOString()
     });
   } catch (error) {
-    console.error('[队列控制器] 获取来源队列信息失败:', error);
-    res.status(500).json({
-      success: false,
-      message: '获取来源队列信息失败',
-      error: error.message
-    });
+    return queueError(res, '获取来源队列信息失败', error);
   }
 };
 

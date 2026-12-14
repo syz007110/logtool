@@ -10,7 +10,7 @@
     />
     <el-row :gutter="20">
       <!-- 个人信息卡片 -->
-      <el-col :span="12">
+      <el-col v-if="!mustChangePassword" :span="12">
         <el-card class="profile-card">
           <template #header>
             <div class="card-header">
@@ -24,11 +24,10 @@
             <el-form-item :label="$t('users.email')" prop="email">
               <el-input v-model="profileData.email" />
             </el-form-item>
-            <el-form-item :label="$t('users.role')">
-              <el-tag>{{ getRoleText(profileData.role) }}</el-tag>
-            </el-form-item>
-            <el-form-item :label="$t('users.createTime')">
-              <span class="form-text">{{ formatDate(profileData.created_at) }}</span>
+            <el-form-item v-if="roleNames.length" :label="$t('users.role')">
+              <el-space wrap>
+                <el-tag v-for="role in roleNames" :key="role.code">{{ role.label }}</el-tag>
+              </el-space>
             </el-form-item>
             <el-form-item>
               <el-button type="primary" @click="handleUpdateProfile" :loading="updatingProfile">{{ $t('shared.save') }}</el-button>
@@ -44,8 +43,8 @@
               <span>{{ $t('account.changePassword') }}</span>
             </div>
           </template>
-          <el-form ref="passwordForm" :model="passwordData" :rules="passwordRules" label-width="140px">
-            <el-form-item :label="$t('account.oldPassword')" prop="oldPassword">
+          <el-form ref="passwordForm" :model="passwordData" :rules="mustChangePassword ? forcedPasswordRules : passwordRules" label-width="140px">
+            <el-form-item v-if="!mustChangePassword" :label="$t('account.oldPassword')" prop="oldPassword">
               <el-input v-model="passwordData.oldPassword" type="password" show-password style="max-width: 250px" />
             </el-form-item>
             <el-form-item :label="$t('account.newPassword')" prop="newPassword">
@@ -72,13 +71,14 @@ import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { validatePasswordStrength } from '@/utils/passwordStrength'
 import { notifyApiError } from '@/utils/apiError'
+import { getAccountRoleNames } from '@/utils/accountRoleNames'
 
 export default {
   name: 'Account',
   setup() {
     const store = useStore()
     const router = useRouter()
-    const { t, locale } = useI18n()
+    const { t } = useI18n()
     
     // 响应式数据
     const updatingProfile = ref(false)
@@ -88,9 +88,7 @@ export default {
     
     const profileData = reactive({
       username: '',
-      email: '',
-      role: '',
-      created_at: ''
+      email: ''
     })
     
     const passwordData = reactive({
@@ -124,6 +122,8 @@ export default {
       }
     }
     
+    const mustChangePassword = computed(() => store.getters['auth/mustChangePassword'])
+
     const passwordRules = {
       oldPassword: [
         { required: true, message: t('account.rules.oldPasswordRequired'), trigger: 'blur' }
@@ -137,11 +137,14 @@ export default {
         { validator: validateConfirmPassword, trigger: 'blur' }
       ]
     }
-    
-    const mustChangePassword = computed(() => store.getters['auth/mustChangePassword'])
+    const forcedPasswordRules = {
+      newPassword: passwordRules.newPassword,
+      confirmPassword: passwordRules.confirmPassword
+    }
 
     // 计算属性
     const currentUser = computed(() => store.getters['auth/currentUser'])
+    const roleNames = computed(() => getAccountRoleNames(currentUser.value, t))
     
     // 方法
     const loadUserProfile = () => {
@@ -149,9 +152,7 @@ export default {
       if (user) {
         Object.assign(profileData, {
           username: user.username,
-          email: user.email,
-          role: user.role,
-          created_at: user.created_at
+          email: user.email ?? ''
         })
       }
     }
@@ -180,47 +181,27 @@ export default {
           ElMessage.error(t('account.passwordMismatch'))
           return
         }
-        await store.dispatch('users/updateUser', {
-          id: store.getters['auth/currentUser'].id,
-          data: {
-            password: passwordData.newPassword,
-            oldPassword: passwordData.oldPassword
-          }
-        })
+        if (mustChangePassword.value) {
+          await store.dispatch('auth/completeInitialPassword', passwordData.newPassword)
+        } else {
+          await store.dispatch('users/updateUser', {
+            id: store.getters['auth/currentUser'].id,
+            data: {
+              password: passwordData.newPassword,
+              oldPassword: passwordData.oldPassword
+            }
+          })
+          await store.dispatch('auth/refreshMe')
+        }
         ElMessage.success(t('account.changePasswordSuccess'))
         Object.assign(passwordData, { oldPassword: '', newPassword: '', confirmPassword: '' })
         passwordForm.value.resetFields()
-        await store.dispatch('auth/refreshMe')
         router.push('/smart-search')
       } catch (error) {
         notifyApiError(error, t('account.changePasswordFailed'))
       } finally {
         changingPassword.value = false
       }
-    }
-    
-    const getRoleType = (role) => {
-      const typeMap = {
-        admin: 'danger',
-        expert: 'warning',
-        user: 'info'
-      }
-      return typeMap[role] || 'info'
-    }
-    
-    const getRoleText = (role) => {
-      const roleMap = {
-        admin: t('users.roleAdmin'),
-        expert: t('users.roleExpert'),
-        user: t('users.roleUser')
-      }
-      return roleMap[role] || role
-    }
-    
-    const formatDate = (dateString) => {
-      if (!dateString) return '-'
-      const localeStr = locale.value === 'en-US' ? 'en-US' : 'zh-CN'
-      return new Date(dateString).toLocaleString(localeStr)
     }
     
     // 生命周期
@@ -239,11 +220,9 @@ export default {
       passwordRules,
       handleUpdateProfile,
       handleChangePassword,
-      getRoleType,
-      getRoleText,
-      formatDate,
-      currentUser,
-      mustChangePassword
+      roleNames,
+      mustChangePassword,
+      forcedPasswordRules
     }
   }
 }
@@ -277,10 +256,6 @@ export default {
   font-weight: 600;
   color: var(--gray-900);
   font-size: 16px;
-}
-
-.form-text {
-  color: var(--gray-900);
 }
 
 .el-form-item:last-child {

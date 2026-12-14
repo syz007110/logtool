@@ -297,6 +297,46 @@
   --radius-full: 9999px;
   /* 完全圆角 - 用于圆形按钮、头像等 */
 
+  /* =========================================
+     Semantic Tokens (Figma: 02 Semantic)
+     页面与组件只消费本层；基础色阶保留给 Token 定义本身。
+     ========================================= */
+  --color-background-page: #f9fafb;
+  --color-background-subtle: #f3f4f6;
+  --color-surface-card: var(--black-white-white);
+  --color-text-primary: #101828;
+  --color-text-secondary: #4a5565;
+  --color-text-tertiary: #6a7282;
+  --color-text-placeholder: #99a1af;
+  --color-text-link: #1447e6;
+  --color-border-default: #e5e7eb;
+  --color-border-focus: #155dfc;
+  --color-action-primary: var(--black-white-black);
+  --color-action-primary-hover: #1e2939;
+  --color-action-primary-disabled: #99a1af;
+  --color-action-on-primary: var(--black-white-white);
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-9: 36px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* Auth pattern contracts. Reuse these for authentication entry pages. */
+  --auth-page-background: #fff;
+  --auth-card-background: linear-gradient(139deg, rgba(255,255,255,.34), rgba(255,255,255,.18));
+  --auth-card-border: rgba(255,255,255,.9);
+  --auth-card-shadow: 0 16px 40px rgba(31,41,55,.1);
+  --auth-card-radius: 20px;
+  --auth-control-height: 40px;
+  --auth-control-radius: 4px;
+
   /* Dialog 视口布局 Token：高度随内容；封顶须扣掉默认顶边距，避免 15vh+90vh 撑出视口 */
   --dialog-viewport-gap: 5vh;
   --dialog-max-height: calc(100vh - 2 * var(--dialog-viewport-gap));

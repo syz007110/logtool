@@ -1,4 +1,5 @@
 const Redis = require('ioredis');
+const { maskDeviceKeys } = require('../utils/deviceKeyFormat');
 const { redisConfig, conversationMessageQueue, asyncToolGovernanceQueue } = require('../config/queue');
 const Log = require('../models/log');
 const { persistAsyncToolFinalResult } = require('../agentization/session/asyncToolFinalResultPersistenceService');
@@ -126,7 +127,7 @@ async function loadLogUploadResult(ref = {}) {
     originalName: normalizeText(ref.originalName),
     uploadStatus: mapRawLogStatus(rawStatus),
     rawLogStatus: rawStatus || null,
-    message: normalizeText(row?.remark) || null
+    message: maskDeviceKeys(normalizeText(row?.remark)) || null
   };
 }
 

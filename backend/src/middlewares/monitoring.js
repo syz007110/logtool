@@ -4,6 +4,8 @@
  */
 
 // 全局指标计数器
+const { maskDeviceKeys } = require('../utils/deviceKeyFormat');
+
 if (!global.requestCounter) {
   global.requestCounter = {
     total: 0,
@@ -50,7 +52,7 @@ const apiMonitoring = (req, res, next) => {
     
     // 记录慢请求
     if (responseTime > 5000) { // 超过5秒的请求
-      console.warn(`[慢请求监控] ${req.method} ${req.path} - ${responseTime}ms`);
+      console.warn(`[慢请求监控] ${req.method} ${maskDeviceKeys(req.path)} - ${responseTime}ms`);
     }
   });
   
@@ -78,7 +80,8 @@ const systemMonitoring = (req, res, next) => {
  */
 const errorMonitoring = (err, req, res, next) => {
   // 记录错误信息
-  console.error(`[错误监控] ${req.method} ${req.path} - ${err.message}`);
+  const message = maskDeviceKeys(`${req.method} ${req.path}: ${err.message}`);
+  console.error('[错误监控]', message);
   
   // 增加错误计数
   global.requestCounter.errors++;
@@ -87,9 +90,9 @@ const errorMonitoring = (err, req, res, next) => {
   global.alertHistory.push({
     type: 'api_error',
     level: 'error',
-    message: `${req.method} ${req.path}: ${err.message}`,
+    message,
     timestamp: new Date(),
-    requestId: req.id || 'unknown'
+    requestId: maskDeviceKeys(req.id || 'unknown')
   });
   
   // 保持告警历史在合理范围内

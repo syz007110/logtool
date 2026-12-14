@@ -1,5 +1,6 @@
 const Bull = require('bull');
 const Redis = require('ioredis');
+const { redactKeyMetadata, maskDeviceKeys } = require('../utils/deviceKeyFormat');
 
 class UserQueueManager {
   constructor() {
@@ -57,7 +58,7 @@ class UserQueueManager {
     });
 
     queue.on('failed', (job, err) => {
-      console.error(`[用户队列 ${userId}] 任务 ${job.id} 失败:`, err.message);
+      console.error(`[用户队列 ${userId}] 任务 ${job.id} 失败:`, maskDeviceKeys(err.message));
     });
 
     queue.on('stalled', (jobId) => {
@@ -65,7 +66,7 @@ class UserQueueManager {
     });
 
     queue.on('error', (error) => {
-      console.error(`[用户队列 ${userId}] 队列错误:`, error);
+      console.error(`[用户队列 ${userId}] 队列错误:`, maskDeviceKeys(error.message));
     });
   }
 
@@ -210,7 +211,7 @@ class UserQueueManager {
         jobs = await queue.getJobs([status], start, end);
     }
 
-    return jobs.map(job => ({
+    return jobs.map(job => redactKeyMetadata({
       id: job.id,
       data: job.data,
       progress: job.progress(),

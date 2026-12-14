@@ -9,18 +9,6 @@ const { sequelize } = require('../models');
     console.log('🔧 Rebuilding code_category_map ...');
     const t0 = Date.now();
 
-    // Ensure table exists (in case init not applied yet)
-    await sequelize.query(`
-      CREATE TABLE IF NOT EXISTS code_category_map (
-        subsystem_char CHAR(1) NOT NULL,
-        code4          CHAR(6) NOT NULL,
-        analysis_category_id INT NOT NULL,
-        PRIMARY KEY (subsystem_char, code4, analysis_category_id),
-        INDEX idx_ccm_code (subsystem_char, code4),
-        INDEX idx_ccm_cat  (analysis_category_id, subsystem_char, code4)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-    `);
-
     await sequelize.query('TRUNCATE TABLE code_category_map');
 
     const [res] = await sequelize.query(`

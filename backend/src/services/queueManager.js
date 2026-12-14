@@ -11,6 +11,7 @@ const {
   kbIngestQueue,
   conversationMessageQueue
 } = require('../config/queue');
+const { maskDeviceKeys } = require('../utils/deviceKeyFormat');
 
 class QueueManager {
   constructor() {
@@ -60,7 +61,7 @@ class QueueManager {
       console.log('[队列管理器] 队列系统初始化完成');
       
     } catch (error) {
-      console.error('[队列管理器] 队列系统初始化失败:', error);
+      console.error('[队列管理器] 队列系统初始化失败:', maskDeviceKeys(error.message));
       throw error;
     }
   }
@@ -79,7 +80,7 @@ class QueueManager {
           await queue.isPaused();
           console.log(`[队列管理器] ${queueName} 队列连接正常`);
         } catch (error) {
-          console.warn(`[队列管理器] ${queueName} 队列连接异常:`, error.message);
+          console.warn(`[队列管理器] ${queueName} 队列连接异常:`, maskDeviceKeys(error.message));
         }
       }
     }
@@ -93,27 +94,27 @@ class QueueManager {
       if (!queue) return;
 
       queue.on('error', (error) => {
-        console.error(`[队列管理器] ${name} 队列错误:`, error);
+        console.error(`[队列管理器] ${name} 队列错误:`, maskDeviceKeys(error.message));
       });
 
       queue.on('waiting', (jobId) => {
-        console.log(`[队列管理器] ${name} 队列任务 ${jobId} 等待处理`);
+        console.log(`[队列管理器] ${name} 队列任务 ${maskDeviceKeys(jobId)} 等待处理`);
       });
 
       queue.on('active', (job) => {
-        console.log(`[队列管理器] ${name} 队列任务 ${job.id} 开始处理`);
+        console.log(`[队列管理器] ${name} 队列任务 ${maskDeviceKeys(job.id)} 开始处理`);
       });
 
       queue.on('completed', (job) => {
-        console.log(`[队列管理器] ${name} 队列任务 ${job.id} 处理完成`);
+        console.log(`[队列管理器] ${name} 队列任务 ${maskDeviceKeys(job.id)} 处理完成`);
       });
 
       queue.on('failed', (job, err) => {
-        console.error(`[队列管理器] ${name} 队列任务 ${job.id} 处理失败:`, err.message);
+        console.error(`[队列管理器] ${name} 队列任务 ${maskDeviceKeys(job.id)} 处理失败:`, maskDeviceKeys(err.message));
       });
 
       queue.on('stalled', (job) => {
-        console.warn(`[队列管理器] ${name} 队列任务 ${job.id} 停滞`);
+        console.warn(`[队列管理器] ${name} 队列任务 ${maskDeviceKeys(job.id)} 停滞`);
       });
     });
   }
@@ -177,8 +178,9 @@ class QueueManager {
           total: waiting.length + active.length + completed.length + failed.length
         };
       } catch (error) {
-        console.error(`[队列管理器] 获取 ${name} 队列状态失败:`, error);
-        status[name] = { error: error.message };
+        const reason = maskDeviceKeys(error.message);
+        console.error(`[队列管理器] 获取 ${name} 队列状态失败:`, reason);
+        status[name] = { error: reason };
       }
     }
     
@@ -205,7 +207,7 @@ class QueueManager {
       await queue.clean(grace, type);
       console.log(`[队列管理器] ${queueName} 队列清理完成`);
     } catch (error) {
-      console.error(`[队列管理器] 清理 ${queueName} 队列失败:`, error);
+      console.error(`[队列管理器] 清理 ${queueName} 队列失败:`, maskDeviceKeys(error.message));
       throw error;
     }
   }
@@ -224,7 +226,7 @@ class QueueManager {
       await queue.pause();
       console.log(`[队列管理器] ${queueName} 队列已暂停`);
     } catch (error) {
-      console.error(`[队列管理器] 暂停 ${queueName} 队列失败:`, error);
+      console.error(`[队列管理器] 暂停 ${queueName} 队列失败:`, maskDeviceKeys(error.message));
       throw error;
     }
   }
@@ -243,7 +245,7 @@ class QueueManager {
       await queue.resume();
       console.log(`[队列管理器] ${queueName} 队列已恢复`);
     } catch (error) {
-      console.error(`[队列管理器] 恢复 ${queueName} 队列失败:`, error);
+      console.error(`[队列管理器] 恢复 ${queueName} 队列失败:`, maskDeviceKeys(error.message));
       throw error;
     }
   }
@@ -272,7 +274,7 @@ class QueueManager {
         });
         
       } catch (error) {
-        console.error('[队列管理器] 定期状态检查失败:', error);
+        console.error('[队列管理器] 定期状态检查失败:', maskDeviceKeys(error.message));
       }
     }, interval);
     
@@ -302,13 +304,13 @@ class QueueManager {
               
               console.log(`[队列管理器] ${queueName} 队列清理完成`);
             } catch (error) {
-              console.error(`[队列管理器] 清理 ${queueName} 队列失败:`, error);
+              console.error(`[队列管理器] 清理 ${queueName} 队列失败:`, maskDeviceKeys(error.message));
             }
           }
         }
         
       } catch (error) {
-        console.error('[队列管理器] 定期清理失败:', error);
+        console.error('[队列管理器] 定期清理失败:', maskDeviceKeys(error.message));
       }
     }, interval);
     

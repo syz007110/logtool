@@ -1,5 +1,6 @@
 const { DataTypes } = require('sequelize');
 const { sequelize } = require('./index');
+const { redactKeyMetadata } = require('../utils/deviceKeyFormat');
 
 const Log = sequelize.define('logs', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
@@ -10,6 +11,7 @@ const Log = sequelize.define('logs', {
   upload_time: { type: DataTypes.DATE, defaultValue: DataTypes.NOW },
   parse_time: { type: DataTypes.DATE },
   uploader_id: { type: DataTypes.INTEGER },
+  device_ref_id: { type: DataTypes.INTEGER },
   device_id: { type: DataTypes.STRING(100) },
   key_id: { type: DataTypes.STRING(100) },
   decrypted_path: { type: DataTypes.STRING(255) },
@@ -25,4 +27,9 @@ const Log = sequelize.define('logs', {
   timestamps: false
 });
 
-module.exports = Log; 
+// Workers need the historical decryption spelling; HTTP/queue consumers do not.
+Log.prototype.toJSON = function () {
+  return redactKeyMetadata(this.get({ plain: true }));
+};
+
+module.exports = Log;

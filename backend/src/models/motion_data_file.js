@@ -10,6 +10,7 @@ const { sequelize } = require('./index');
 const MotionDataFile = sequelize.define('motion_data_files', {
   id: { type: DataTypes.BIGINT.UNSIGNED, autoIncrement: true, primaryKey: true },
 
+  device_ref_id: { type: DataTypes.INTEGER, allowNull: true },
   device_id: { type: DataTypes.STRING(100), allowNull: false },
   uploader_id: { type: DataTypes.INTEGER, allowNull: true },
   task_id: { type: DataTypes.STRING(64), allowNull: true },

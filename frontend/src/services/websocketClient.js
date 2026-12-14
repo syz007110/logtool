@@ -146,7 +146,6 @@ class WebSocketClient {
         case 'pong':
           // 心跳响应，无需处理
           break
-
       }
     } catch (error) {
       console.error('解析 WebSocket 消息失败:', error)

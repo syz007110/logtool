@@ -1,11 +1,11 @@
-const fs = require('fs');
+const { maskDeviceKeys, normalizeMacAddress } = require('./deviceKeyFormat');
 
 const dayjs = require('dayjs');
 const customParseFormat = require('dayjs/plugin/customParseFormat');
 dayjs.extend(customParseFormat);
 
 // 默认密钥常量
-const DEFAULT_KEY = '00-01-05-6E-F0-22';
+const DEFAULT_KEY = '00:01:05:6E:F0:22';
 /**
  * 解析日期和时间字符串
  * @param {string} dateTimeStr - 格式为 'DT#YYYY-MM-DD-HH:MM:SS' 的日期时间字符串
@@ -61,7 +61,7 @@ function parseDateTime(dateTimeStr) {
     
     return dt;
   } catch (error) {
-    console.error(`解析日期时间失败: ${dateTimeStr}`, error.message);
+    console.error('解析日期时间失败:', maskDeviceKeys(error.message));
     // 返回当前时间作为默认值，避免数据库错误
     return new Date();
   }
@@ -73,8 +73,8 @@ function parseDateTime(dateTimeStr) {
  * @returns {Array} 8字节解密密钥（字节数组）
  */
 function operateKey(key) {
-  // 将 "-" 替换为 ":"
-  const keyTemp = key.replace(/-/g, ':');
+  // MAC 密钥统一以大写、冒号分隔的形式参与解密。
+  const keyTemp = normalizeMacAddress(key) || key.replace(/-/g, ':');
   
   // 将密钥转换为字节数组（UTF-8编码）
   const keyBytes = Buffer.from(keyTemp, 'utf8');
@@ -256,7 +256,7 @@ function translatePerLine(line, key) {
     const split = line.trim().split(/\s+/);
     
     if (split.length < 6) {
-      throw new Error(`日志行格式不正确，期望至少6个字段，实际得到${split.length}个: ${line}`);
+      throw new Error(`日志行格式不正确，期望至少6个字段，实际得到${split.length}个`);
     }
     
     // 解析日期和时间
@@ -288,7 +288,7 @@ function translatePerLine(line, key) {
     
     if (!/^[0-9A-Fa-f]+$/.test(p1Hex) || !/^[0-9A-Fa-f]+$/.test(p2Hex) || 
         !/^[0-9A-Fa-f]+$/.test(p3Hex) || !/^[0-9A-Fa-f]+$/.test(p4Hex)) {
-      throw new Error(`参数不是有效的十六进制格式: ${p1Hex}, ${p2Hex}, ${p3Hex}, ${p4Hex}`);
+      throw new Error('参数不是有效的十六进制格式');
     }
     
     // 解密错误码
@@ -345,15 +345,15 @@ function decryptLogContent(content, key) {
   const entries = [];
   let errorCount = 0;
   // 主钥由瀑布选定后传入，这里不再用前几行在传入钥/默认钥之间重选
-  let currentKey = key;
-  let useDefaultKey = key === DEFAULT_KEY;
+  const primaryKey = normalizeMacAddress(key) || key;
+  let currentKey = primaryKey;
+  let useDefaultKey = primaryKey === DEFAULT_KEY;
   let powerOnWithLargeParams = false;
   
   // 性能优化：批量错误收集，减少日志输出频率
   const errorBatch = [];
   const maxErrorBatchSize = isLargeFile ? 50 : 10; // 大文件批量输出错误
   
-  console.log(`新日志文件开始，使用主密钥: ${key}`);
   if (isLargeFile) {
     console.log(`📊 检测到大文件 (${lines.length} 行)，启用性能优化模式`);
   }
@@ -375,8 +375,8 @@ function decryptLogContent(content, key) {
         entry = translatePerLine(line, currentKey);
       } catch (error) {
         // 如果当前密钥解密失败，尝试使用另一个密钥
-        if (currentKey === key && !useDefaultKey) {
-          console.log(`使用原始密钥解密失败，尝试使用默认密钥: ${DEFAULT_KEY}`);
+        if (currentKey === primaryKey && !useDefaultKey) {
+          console.log('使用原始密钥解密失败，尝试使用默认密钥');
           try {
             entry = translatePerLine(line, DEFAULT_KEY);
             currentKey = DEFAULT_KEY;
@@ -386,10 +386,10 @@ function decryptLogContent(content, key) {
             throw error;
           }
         } else if (currentKey === DEFAULT_KEY && !useDefaultKey) {
-          console.log(`使用默认密钥解密失败，尝试使用用户密钥: ${key}`);
+          console.log('使用默认密钥解密失败，尝试使用用户密钥');
           try {
-            entry = translatePerLine(line, key);
-            currentKey = key;
+            entry = translatePerLine(line, primaryKey);
+            currentKey = primaryKey;
             useDefaultKey = false;
           } catch (userError) {
             // 两个密钥都失败了
@@ -414,7 +414,7 @@ function decryptLogContent(content, key) {
         // 重新判断参数值（独立于第一条日志检测）
         if (hasLargeParameterValue(p1, p2, p3, p4)) {
           // 参数异常：根据当前密钥决定切换到哪个密钥
-          if (currentKey === key) {
+          if (currentKey === primaryKey) {
             // 当前使用用户密钥，切换到默认密钥
             console.log(`开机事件参数值异常，从用户密钥切换到默认密钥`);
             powerOnWithLargeParams = true;
@@ -426,14 +426,14 @@ function decryptLogContent(content, key) {
             console.log(`开机事件参数值异常，从默认密钥切换到用户密钥`);
             powerOnWithLargeParams = true;
             useDefaultKey = false;
-            currentKey = key;
+            currentKey = primaryKey;
             needReDecrypt = true;
           }
         } else {
           // 参数值正常，恢复使用原始密钥
-          console.log(`开机事件参数值正常，恢复使用原始密钥: ${key}`);
+          console.log('开机事件参数值正常，恢复使用原始密钥');
           powerOnWithLargeParams = false;
-          currentKey = key;
+          currentKey = primaryKey;
           useDefaultKey = false;
           needReDecrypt = true;
         }
@@ -442,9 +442,9 @@ function decryptLogContent(content, key) {
         
         // 关机事件时恢复使用原始密钥
         if (powerOnWithLargeParams) {
-          console.log(`关机事件，恢复使用原始密钥: ${key}`);
+          console.log('关机事件，恢复使用原始密钥');
           powerOnWithLargeParams = false;
-          currentKey = key;
+          currentKey = primaryKey;
           useDefaultKey = false;
           needReDecrypt = true;
         }
@@ -452,7 +452,7 @@ function decryptLogContent(content, key) {
       
       // 如果需要重新解密，使用当前密钥重新解密
       if (needReDecrypt) {
-        console.log(`🔄 重新解密第 ${i + 1} 行，使用密钥: ${currentKey}`);
+        console.log(`🔄 重新解密第 ${i + 1} 行`);
         const oldP1 = p1, oldP2 = p2, oldP3 = p3, oldP4 = p4;
         entry = translatePerLine(line, currentKey);
         
@@ -479,10 +479,7 @@ function decryptLogContent(content, key) {
       // 性能优化：批量收集错误，减少日志输出
       const errorInfo = {
         lineNumber: i + 1,
-        line: line.substring(0, 100) + (line.length > 100 ? '...' : ''),
-        errorType: error.constructor.name,
-        errorMessage: error.message,
-        currentKey: currentKey
+        errorMessage: maskDeviceKeys(error.message)
       };
       
       errorBatch.push(errorInfo);
@@ -520,7 +517,6 @@ function decryptLogContent(content, key) {
   console.log(`   ✅ 成功解析: ${entries.length} 行`);
   console.log(`   ❌ 解析失败: ${errorCount} 行`);
   console.log(`   📈 成功率: ${lines.length > 0 ? Math.round((entries.length / lines.length) * 100) : 0}%`);
-  console.log(`   🔑 最终使用密钥: ${currentKey}`);
   console.log(`   🔄 是否切换密钥: ${useDefaultKey ? '是' : '否'}`);
   
   // 性能优化：大文件时显示处理时间估算
@@ -558,10 +554,9 @@ function decryptLogContent(content, key) {
  */
 function analyzeError(line, key, error) {
   console.error(`🔍 详细错误分析:`);
-  console.error(`   📄 原始行: ${line}`);
-  console.error(`   🔑 使用密钥: ${key}`);
+  line = maskDeviceKeys(line);
   console.error(`   ❌ 错误类型: ${error.constructor.name}`);
-  console.error(`   💬 错误消息: ${error.message}`);
+  console.error(`   💬 错误消息: ${maskDeviceKeys(error.message)}`);
   
   if (error.message.includes('日志行格式不正确')) {
     const split = line.trim().split(/\s+/);
@@ -614,7 +609,7 @@ function testKeyOnSample(content, key, testLineCount = 10) {
 
 function normalizeDecryptKey(key) {
   const v = key == null ? '' : String(key).trim();
-  return v || null;
+  return normalizeMacAddress(v) || v || null;
 }
 
 /**
@@ -669,4 +664,4 @@ module.exports = {
   buildDecryptKeyCascade,
   selectDecryptKeyByCascade,
   DEFAULT_KEY
-}; 
+};

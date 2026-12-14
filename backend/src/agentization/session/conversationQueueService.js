@@ -1,4 +1,5 @@
 const { conversationMessageQueue } = require('../../config/queue');
+const { maskDeviceKeys, redactKeyMetadata } = require('../../utils/deviceKeyFormat');
 const { createAgentTaskPersistenceStore } = require('../taskGateway/stores/agentTaskPersistenceStore');
 const { projectQueueResultToMessageOutput } = require('../types/messageOutputProjection');
 const {
@@ -64,26 +65,17 @@ async function getOrCreateJob({ queueJobId, request, routing, taskId }) {
   }
 }
 
-function toJobState(job) {
-  if (!job) return 'not_found';
-  if (job.finishedOn) return 'completed';
-  if (job.failedReason) return 'failed';
-  if (job.processedOn) return 'active';
-  if (job.delay && job.delay > 0) return 'delayed';
-  return 'waiting';
-}
-
-function toQueueTaskView(job) {
+async function toQueueTaskView(job) {
   if (!job) return null;
   return {
     taskId: String(job.id),
     queue: job.queue?.name || 'conversation-message',
-    state: toJobState(job),
+    state: await job.getState(),
     attemptsMade: Number(job.attemptsMade || 0),
     timestamp: Number(job.timestamp || 0),
     processedOn: Number(job.processedOn || 0) || null,
     finishedOn: Number(job.finishedOn || 0) || null,
-    failedReason: job.failedReason || null
+    failedReason: job.failedReason ? maskDeviceKeys(job.failedReason) : null
   };
 }
 
@@ -113,7 +105,7 @@ function toPersistedTaskView(taskRow, queueView = null) {
   if (status === 'failed' && taskRow.error_snapshot) {
     out.error = taskRow.error_snapshot;
   }
-  return out;
+  return redactKeyMetadata(out);
 }
 
 function buildCompletedResponse(result, taskId) {
@@ -201,7 +193,7 @@ async function enqueueConversationRequest(request, options = {}) {
             }
           });
         } catch (persistError) {
-          console.warn('[conversation-queue] persist instance inactive system message failed:', persistError?.message || persistError);
+          console.warn('[conversation-queue] persist instance inactive system message failed:', maskDeviceKeys(persistError?.message || persistError));
         }
       }
     }
@@ -234,13 +226,14 @@ async function enqueueConversationRequest(request, options = {}) {
       taskId: publicTaskId,
       errorRuntime: null
     });
+    const completed = buildCompletedResponse(queueResult, publicTaskId);
     await taskStore.markCompleted({
       taskId: publicTaskId,
       request,
-      response: queueResult,
+      response: completed.result,
       reason: shortCircuit.reason || 'pre_orchestrator_short_circuit'
     });
-    return buildCompletedResponse(queueResult, publicTaskId);
+    return completed;
   }
 
   const job = await getOrCreateJob({
@@ -294,7 +287,7 @@ async function getConversationTask(taskId) {
 
   const queueJobId = String(taskRow.queue_job_id || '').trim();
   const job = queueJobId ? await conversationMessageQueue.getJob(queueJobId) : null;
-  const queueView = toQueueTaskView(job);
+  const queueView = await toQueueTaskView(job);
 
   if (job && !isTerminalTaskStatus(taskRow.status)) {
     let queueResult = null;
@@ -303,7 +296,7 @@ async function getConversationTask(taskId) {
         queueResult = await job.finished();
       } catch (error) {
         queueView.state = 'failed';
-        queueView.failedReason = String(error?.message || error || 'failed');
+        queueView.failedReason = maskDeviceKeys(String(error?.message || error || 'failed'));
       }
     }
 

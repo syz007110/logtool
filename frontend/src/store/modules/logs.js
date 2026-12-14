@@ -126,22 +126,12 @@ const actions = {
     }
   },
 
-  async autoFillDeviceId ({ commit }, key) {
-    try {
-      const response = await api.logs.autoFillDeviceId(key)
-      return response
-    } catch (error) {
-      throw error
-    }
+  autoFillDeviceId (_, { key, fileNames }) {
+    return api.logs.autoFillDeviceId({ key, fileNames })
   },
 
-  async autoFillKey ({ commit }, deviceId) {
-    try {
-      const response = await api.logs.autoFillKey(deviceId)
-      return response
-    } catch (error) {
-      throw error
-    }
+  autoFillKey (_, { deviceNumber, seriesId, fileNames }) {
+    return api.logs.autoFillKey({ deviceNumber, seriesId, fileNames })
   }
 }
 

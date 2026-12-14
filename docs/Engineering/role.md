@@ -340,19 +340,20 @@ audit:export       # 导出 RBAC 审计记录
 
 ## 审计与运行日志
 
-- 本文档通过下表维护必须审计的业务动作、事件码、触发时机和审计目标。事件码采用稳定的 `RBAC.*` 命名；“重新分配”包含首次分配和后续角色集合变更。
+- 本文档通过下表维护必须审计的业务动作及其完整事件契约。事件码采用稳定的 `RBAC.*` 命名；“重新分配”包含首次分配和后续角色集合变更。`details` 字段名使用 camelCase，表中所列字段（包括嵌套字段）均为必填且不允许额外字段。`target.id` 使用对应角色或用户的内部 ID，不在 `details` 中重复记录。
 
-| 业务动作            | 事件码                                | 何时记录                 | 审计目标  |
-| --------------- | ---------------------------------- | -------------------- | ----- |
-| 创建自定义角色         | `RBAC.ROLE_CREATED`                | 创建成功                 | 角色    |
-| 修改角色展示信息        | `RBAC.ROLE_UPDATED`                | 修改成功                 | 角色    |
-| 删除自定义角色         | `RBAC.ROLE_DELETED`                | 删除成功                 | 角色    |
-| 修改普通用户或自定义角色的权限 | `RBAC.ROLE_PERMISSIONS_UPDATED`    | 权限变更成功               | 角色    |
-| 分配或重新分配用户角色     | `RBAC.USER_ROLE_REASSIGNED`        | 角色集合变更成功             | 用户    |
-| 分配或重新分配超级管理员角色  | `RBAC.SUPER_ADMIN_ROLE_REASSIGNED` | 角色集合变更成功             | 用户    |
-| 保护最后一名有效超级管理员   | `RBAC.LAST_SUPER_ADMIN_PROTECTED`  | 撤销、停用或删除操作被拒绝        | 用户    |
+| 业务动作            | 事件码                                | 何时记录             | 审计目标 | `outcome` / `reasonCode`                     | `details` 结构与含义                                                                                                                                                           |
+| --------------- | ---------------------------------- | ---------------- | ---- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 创建自定义角色         | `RBAC.ROLE_CREATED`                | 创建成功             | 角色   | `SUCCESS` / `null`                           | `{ roleCode: string }`：新建角色的稳定代码。                                                                                                                                         |
+| 修改角色展示信息        | `RBAC.ROLE_UPDATED`                | 修改成功             | 角色   | `SUCCESS` / `null`                           | `{ roleCode: string }`：展示信息被修改的角色代码；不记录名称前后值。                                                                                                                             |
+| 删除自定义角色         | `RBAC.ROLE_DELETED`                | 删除成功             | 角色   | `SUCCESS` / `null`                           | `{ roleCode: string }`：删除前的角色代码。                                                                                                                                          |
+| 修改普通用户或自定义角色的权限 | `RBAC.ROLE_PERMISSIONS_UPDATED`    | 权限变更成功           | 角色   | `SUCCESS` / `null`                           | `{ before: { permissionCodes: string[] }, after: { permissionCodes: string[] } }`：替换前后完整、去重、排序的显式权限代码集合；允许空数组，不记录权限名称或其他角色属性。                                             |
+| 分配或重新分配用户角色     | `RBAC.USER_ROLE_REASSIGNED`        | 角色集合变更成功         | 用户   | `SUCCESS` / `null`                           | `{ before: { roleCodes: string[] }, after: { roleCodes: string[] } }`：分配前后完整的角色代码集合；每项为非空角色代码，成功变更后的集合非空。                                                                 |
+| 分配或重新分配超级管理员角色  | `RBAC.SUPER_ADMIN_ROLE_REASSIGNED` | 涉及超级管理员角色的集合变更成功 | 用户   | `SUCCESS` / `null`                           | 与 `RBAC.USER_ROLE_REASSIGNED` 相同；记录超级管理员角色获得或失去前后的角色代码集合。                                                                                                                 |
+| 保护最后一名有效超级管理员   | `RBAC.LAST_SUPER_ADMIN_PROTECTED`  | 撤销、停用或删除操作被拒绝    | 用户   | `DENIED` / `RBAC.LAST_SUPER_ADMIN_PROTECTED` | `{ context: { attemptedAction: string, remainingActiveSuperAdminCount: integer } }`：被拒绝的操作及拒绝时仍有效的超级管理员人数；人数至少为 1。当前操作值为 `replace_roles`、`deactivate_user`、`delete_user`。 |
 
-- `RBAC.ROLE_CREATED`、`RBAC.ROLE_UPDATED` 和 `RBAC.ROLE_DELETED` 的 `details` 为 `roleCode`；角色权限和用户角色变更使用事件定义允许的 `before`、`after` 结构；最后一名超级管理员保护使用 `context.attemptedAction` 与 `context.remainingActiveSuperAdminCount`。不得自行扩展 `details` 字段。
+`before`/`after` 记录业务变更前后的事实，不包含密码、Token、验证码、钉钉授权信息、用户资料或完整请求体。角色权限事件的 `permissionCodes` 可以为空；用户角色分配的 `roleCodes` 在当前事件定义中要求非空。角色权限变更事件的嵌套字段由 `eventDefinitions.js` 校验：缺少 `permissionCodes`、包含非白名单字段或权限代码数组格式无效时拒绝写入。事件定义是唯一可执行校验来源，文档与代码须保持一致。
+
 - `AuditService` 统一补充操作者、时间、IP 与请求标识，并按全局规则脱敏。不得记录密码、Token、验证码或钉钉授权信息。
 - 成功的角色、角色权限和用户角色变更与审计记录在同一数据库事务中提交；最后一名有效超级管理员保护被拒绝时，以 `DENIED` 和 `RBAC.LAST_SUPER_ADMIN_PROTECTED` 原因码记录审计。
 - 当前 RBAC 事件定义仅要求对“最后一名有效超级管理员”保护写入 `DENIED` 审计；其他授权或参数拒绝使用安全的业务错误码和可检索运行日志响应，除非先在 `eventDefinitions.js` 新增对应审计事件。日志不得泄露令牌、完整权限快照等敏感内容。

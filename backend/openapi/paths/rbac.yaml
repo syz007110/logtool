@@ -47,6 +47,46 @@
     x-required-permission: user:role:assign
     requestBody: { required: true, content: { application/json: { schema: { $ref: ../schemas/rbac.yaml#/ReplaceUserRolesRequest } } } }
     responses: { '200': { description: 已替换 }, '422': { description: USER_REQUIRES_ROLE, INVALID_ROLE_ASSIGNMENT 或 LAST_SUPER_ADMIN_REQUIRED } }
+/users:
+  post:
+    tags: [RBAC]
+    operationId: createUser
+    description: 创建用户，并通过统一密码服务设置满足密码策略的初始密码；用户及默认角色在同一事务中提交。
+    security: [{ bearerAuth: [] }]
+    x-required-permission: user:create
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [username, password]
+            properties:
+              username: { type: string }
+              email: { type: string }
+              password: { type: string, writeOnly: true }
+    responses: { '201': { description: 已创建 }, '400': { description: 缺少字段或密码策略不符 }, '409': { description: 用户名已存在 } }
+/users/{userId}:
+  put:
+    tags: [RBAC]
+    operationId: updateUser
+    description: 密码通过统一密码服务更新；本人改密需验证 oldPassword。停用用户（is_active=false）时，与资料变更同一事务中撤销其所有有效刷新令牌。当前接口保留历史 snake_case 字段，后续版本迁移为 camelCase。
+    security: [{ bearerAuth: [] }]
+    x-required-permission: user:update
+    parameters:
+      - { name: userId, in: path, required: true, schema: { type: integer } }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              email: { type: string }
+              is_active: { type: boolean }
+              password: { type: string, writeOnly: true }
+              oldPassword: { type: string, writeOnly: true }
+    responses: { '200': { description: 已更新；停用时刷新令牌已撤销 }, '400': { description: 旧密码缺失、错误或新密码不符合策略 }, '404': { description: 用户不存在 }, '422': { description: LAST_SUPER_ADMIN_REQUIRED } }
 /permissions:
   get:
     tags: [RBAC]

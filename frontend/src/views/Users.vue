@@ -19,7 +19,7 @@
         </div>
         
         <div class="action-section">
-          <el-button type="primary" @click="showAddDialog = true" v-if="$store.getters['auth/hasPermission']('user:create')">
+          <el-button type="primary" @click="resetForm(); showAddDialog = true" v-if="$store.getters['auth/hasPermission']('user:create')">
             <el-icon><Plus /></el-icon>
             {{ $t('users.addUser') }}
           </el-button>
@@ -37,9 +37,9 @@
         >
         <el-table-column prop="username" :label="$t('users.username')" width="120" />
         <el-table-column prop="email" :label="$t('users.email')" min-width="180" />
-        <el-table-column prop="role" :label="$t('users.role')" width="130">
+        <el-table-column prop="roles" :label="$t('users.role')" width="130">
           <template #default="{ row }">
-            <el-tag>{{ getRoleText(row.role) }}</el-tag>
+            <el-space wrap><el-tag v-for="code in row.roles" :key="code">{{ getRoleText(code) }}</el-tag></el-space>
           </template>
         </el-table-column>
         <el-table-column prop="is_active" :label="$t('users.status')" width="90">
@@ -64,7 +64,8 @@
                 {{ $t('shared.edit') }}
               </el-button>
               
-              <el-dropdown 
+              <el-dropdown
+                v-if="canResetPassword(row) || canAssignRoles || $store.getters['auth/hasPermission']('user:delete')"
                 trigger="click" 
                 placement="bottom-end"
                 @command="handleMoreAction"
@@ -76,13 +77,19 @@
                   <el-dropdown-menu>
                     <el-dropdown-item 
                       :command="{ action: 'resetPassword', row }"
-                      v-if="$store.getters['auth/hasPermission']('user:update')"
+                      v-if="canResetPassword(row)"
                       class="dropdown-item-normal"
                     >
                       {{ $t('users.resetPassword') }}
                     </el-dropdown-item>
                     
                     <el-dropdown-item 
+                      :command="{ action: 'roles', row }"
+                      v-if="canAssignRoles"
+                    >
+                      {{ $t('users.assignRoles') }}
+                    </el-dropdown-item>
+                    <el-dropdown-item
                       :command="{ action: 'delete', row }"
                       v-if="$store.getters['auth/hasPermission']('user:delete')"
                       divided
@@ -134,17 +141,11 @@
         <el-form-item :label="$t('users.email')" prop="email">
           <el-input v-model="userForm.email" />
         </el-form-item>
-        <el-form-item :label="$t('users.role')" prop="role">
-          <el-select v-model="userForm.role" :placeholder="$t('users.selectRole')" v-if="roles.length">
-            <el-option v-for="role in roles" :key="role.id" :label="getRoleText(role.name)" :value="role.name" />
-          </el-select>
-        </el-form-item>
-        
         <el-form-item v-if="!editingUser" :label="$t('users.password')" prop="password">
           <el-input v-model="userForm.password" type="password" show-password style="max-width: 100%" />
         </el-form-item>
         
-        <el-form-item :label="$t('users.status')" prop="status">
+        <el-form-item v-if="editingUser && canUpdateStatus" :label="$t('users.status')" prop="status">
           <el-select v-model="userForm.status" :placeholder="$t('users.selectStatus')">
             <el-option :label="$t('users.statusActive')" value="active" />
             <el-option :label="$t('users.statusInactive')" value="inactive" />
@@ -162,24 +163,17 @@
     
     
 
-    <!-- 编辑弹窗 -->
-    <el-dialog v-model="showEditDialog" :title="$t('users.editUser')" width="400px" class="app-dialog management-dialog" align-center>
-      <el-form :model="editForm" label-width="100px">
-        <el-form-item :label="$t('users.email')">
-          <el-input v-model="editForm.email" />
-        </el-form-item>
+    <el-dialog v-model="showEditDialog" :title="$t('users.assignRoles')" width="400px" class="app-dialog management-dialog" align-center>
+      <el-form label-width="100px" v-loading="loadingRoles">
         <el-form-item :label="$t('users.role')">
-          <el-select v-model="editForm.role">
-            <el-option v-for="role in roles" :key="role.id" :label="getRoleText(role.name)" :value="role.id" />
+          <el-select v-model="selectedRoleIds" multiple filterable :placeholder="$t('users.selectRole')" style="width: 100%">
+            <el-option v-for="role in roles" :key="role.id" :label="getRoleText(role.code)" :value="role.id" />
           </el-select>
-        </el-form-item>
-        <el-form-item :label="$t('users.status')">
-          <el-switch v-model="editForm.is_active" :active-text="$t('users.statusActive')" :inactive-text="$t('users.statusInactive')" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button type="default" @click="showEditDialog = false">{{ $t('shared.cancel') }}</el-button>
-        <el-button type="primary" @click="handleSaveEdit">{{ $t('shared.save') }}</el-button>
+        <el-button @click="closeRoles">{{ $t('shared.cancel') }}</el-button>
+        <el-button type="primary" @click="saveRoles" :loading="savingRoles" :disabled="loadingRoles || !selectedRoleIds.length">{{ $t('shared.save') }}</el-button>
       </template>
     </el-dialog>
 
@@ -210,7 +204,7 @@
 <script>
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useStore } from 'vuex'
-import { useRouter } from 'vue-router'
+import api from '../api'
 import { ElMessage } from 'element-plus'
 import { useDeleteConfirm } from '@/composables/useDeleteConfirm'
 import { MoreFilled, Search, Plus } from '@element-plus/icons-vue'
@@ -228,7 +222,6 @@ export default {
   },
   setup() {
     const store = useStore()
-    const router = useRouter()
     const { t, locale } = useI18n()
     
     // 响应式数据
@@ -246,14 +239,18 @@ export default {
     const lastUsersLoadAt = ref(0)
     
     const showEditDialog = ref(false)
-    let editUserId = null
+    const userFormRef = ref(null)
+    const selectedRoleIds = ref([])
+    const loadingRoles = ref(false)
+    const savingRoles = ref(false)
+    let roleTargetId = null
+    let roleRequest = 0
 
     const getDefaultUserForm = () => ({
       username: '',
       email: '',
       password: '',
-      status: 'active',
-      role: ''
+      status: 'active'
     })
     const userForm = ref(getDefaultUserForm())
     
@@ -280,9 +277,6 @@ export default {
       ],
       status: [
         { required: true, message: t('users.validation.statusRequired'), trigger: 'change' }
-      ],
-      role: [
-        { required: true, message: t('users.validation.roleRequired'), trigger: 'change' }
       ]
     }))
     
@@ -290,7 +284,11 @@ export default {
     const users = computed(() => store.getters['users/usersList'])
     const roles = ref([])
     const total = computed(() => store.getters['users/totalCount'])
-    const userRole = computed(() => store.getters['auth/userRole'])
+    const canAssignRoles = computed(() => ['user:role:assign', 'role:read'].every(code => store.getters['auth/hasPermission'](code)))
+    const currentUser = computed(() => store.getters['auth/currentUser'])
+    const canUpdateStatus = computed(() => editingUser.value?.id !== currentUser.value?.id)
+    const canResetPassword = row => row.id !== currentUser.value?.id &&
+      store.getters['auth/hasPermission']('user:update')
     
     // 表格高度计算（固定表头）
     const tableHeight = computed(() => {
@@ -329,16 +327,55 @@ export default {
       }
     }
     
-    const loadRoles = async () => {
+    const closeRoles = () => {
+      roleRequest++
+      showEditDialog.value = false
+      selectedRoleIds.value = []
+    }
+
+    const openRoles = async row => {
+      const request = ++roleRequest
+      roleTargetId = row.id
+      selectedRoleIds.value = []
+      showEditDialog.value = true
+      loadingRoles.value = true
       try {
-        const res = await store.dispatch('users/fetchRoles')
-        // 直接赋值，避免反复计算
-        roles.value = store.getters['users/rolesList']
+        const catalog = []
+        for (let page = 1; ; page++) {
+          const { data } = await api.roles.getList({ page, limit: 100 })
+          if (request !== roleRequest || !showEditDialog.value) return
+          catalog.push(...data.roles)
+          if (!data.roles.length || catalog.length >= data.total) break
+        }
+        const { data } = await api.users.getRoles(row.id)
+        if (request !== roleRequest || !showEditDialog.value) return
+        roles.value = catalog
+        selectedRoleIds.value = data.roles.map(role => role.id)
       } catch (error) {
-        notifyApiError(error, t('users.loadRolesFailed'))
+        if (request === roleRequest) {
+          closeRoles()
+          notifyApiError(error, t('users.loadRolesFailed'))
+        }
+      } finally {
+        if (request === roleRequest) loadingRoles.value = false
       }
     }
-    
+
+    const saveRoles = async () => {
+      if (loadingRoles.value || savingRoles.value || !selectedRoleIds.value.length) return
+      savingRoles.value = true
+      try {
+        await api.users.replaceRoles(roleTargetId, selectedRoleIds.value)
+        ElMessage.success(t('shared.messages.updateSuccess'))
+        closeRoles()
+        loadUsers({ force: true })
+      } catch (error) {
+        notifyApiError(error, t('shared.messages.saveFailed'))
+      } finally {
+        savingRoles.value = false
+      }
+    }
+
     const handleSearch = () => {
       currentPage.value = 1
       loadUsers({ force: true })
@@ -365,8 +402,7 @@ export default {
       userForm.value = getDefaultUserForm()
       userForm.value.username = row.username
       userForm.value.email = row.email
-      userForm.value.status = row.status
-      userForm.value.role = row.role // 编辑时也带上角色
+      userForm.value.status = row.is_active ? 'active' : 'inactive'
       showAddDialog.value = true
     }
     
@@ -393,27 +429,15 @@ export default {
     const handleSave = async () => {
       try {
         saving.value = true
-        const data = { ...userForm.value }
-        if (editingUser.value && !userForm.value.password) {
-          delete data.password // 编辑时未填写新密码则不传
-        }
-        // 账户类型字段处理
-        if (data.role) {
-          // 查找对应角色id
-          const selectedRole = roles.value.find(r => r.name === data.role)
-          if (selectedRole) {
-            data.roles = [selectedRole.id]
-          }
-          delete data.role
-        }
+        await userFormRef.value.validate()
+        const { username, email, password, status } = userForm.value
         if (editingUser.value) {
-          await store.dispatch('users/updateUser', {
-            id: editingUser.value.id,
-            data
-          })
+          const data = { email }
+          if (canUpdateStatus.value) data.is_active = status === 'active'
+          await store.dispatch('users/updateUser', { id: editingUser.value.id, data })
           ElMessage.success(t('shared.messages.updateSuccess'))
         } else {
-          await store.dispatch('users/createUser', data)
+          await store.dispatch('users/createUser', { username, email, password })
           ElMessage.success(t('shared.messages.createSuccess'))
         }
         showAddDialog.value = false
@@ -428,24 +452,13 @@ export default {
     
     
     
-    const getRoleType = (role) => {
-      const typeMap = {
-        admin: 'danger',
-        expert: 'warning',
-        user: 'info'
-      }
-      return typeMap[role] || 'info'
+    const getRoleText = code => {
+      const role = roles.value.find(item => item.code === code)
+      if (role) return locale.value.startsWith('en') ? role.nameEn : role.nameZh
+      if (code === 'super_admin') return t('auth.roleSuperAdmin')
+      return code === 'user' ? t('users.roleUser') : code
     }
-    
-    const getRoleText = (role) => {
-      const roleMap = {
-        admin: t('users.roleAdmin'),
-        expert: t('users.roleExpert'),
-        user: t('users.roleUser')
-      }
-      return roleMap[role] || role
-    }
-    
+
     const formatDate = (dateString) => {
       if (!dateString) return '-'
       const localeStr = locale.value === 'en' ? 'en-US' : 'zh-CN'
@@ -455,7 +468,6 @@ export default {
     // 生命周期
     onMounted(() => {
       loadUsers()
-      loadRoles()
     })
     
     // data
@@ -531,6 +543,9 @@ export default {
           openResetPassword(row)
           break
         
+        case 'roles':
+          openRoles(row)
+          break
         case 'delete':
           handleDelete(row)
           break
@@ -544,6 +559,16 @@ export default {
       saving,
       showAddDialog,
       editingUser,
+      userFormRef,
+      resetForm,
+      canUpdateStatus,
+      canResetPassword,
+      canAssignRoles,
+      selectedRoleIds,
+      loadingRoles,
+      savingRoles,
+      closeRoles,
+      saveRoles,
       searchQuery,
       currentPage,
       pageSize,
@@ -558,7 +583,6 @@ export default {
       handleEdit,
       handleDelete,
       handleSave,
-      getRoleType,
       getRoleText,
       formatDate,
       showEditDialog,

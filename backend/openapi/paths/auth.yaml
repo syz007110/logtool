@@ -19,8 +19,40 @@
   post:
     tags: [Authentication]
     operationId: dingtalkLogin
+    description: 钉钉内企业应用免登；后端以目标企业应用凭据交换一次性授权码，并用同一应用 Token 交叉校验 unionId 与 userId。与 Web 扫码共用账户绑定、会话和审计流程。
     requestBody: { required: true, content: { application/json: { schema: { $ref: ../schemas/auth.yaml#/DingtalkLoginRequest } } } }
     responses: { '200': { description: 登录成功 }, '400': { description: DINGTALK_AUTH_FAILED }, '403': { description: DINGTALK_CORP_FORBIDDEN } }
+/auth/dingtalk/qr-session:
+  post:
+    tags: [Authentication]
+    operationId: createDingtalkQrSession
+    description: 创建短时扫码会话，并以 HttpOnly Cookie 绑定发起浏览器；仅返回授权 URL，不返回会话票据。
+    responses: { '200': { description: 扫码会话, content: { application/json: { schema: { $ref: ../schemas/auth.yaml#/DingtalkQrSession } } } }, '503': { description: AUTH_CONFIGURATION_INVALID } }
+/auth/dingtalk/callback:
+  get:
+    tags: [Authentication]
+    operationId: dingtalkQrCallback
+    parameters:
+      - { name: state, in: query, required: true, schema: { type: string } }
+      - { name: authCode, in: query, required: true, schema: { type: string } }
+    responses: { '303': { description: 扫码完成，跳转至无授权码的完成页；登录凭据由发起浏览器领取 }, '400': { description: DINGTALK_AUTH_FAILED } }
+/auth/dingtalk/qr/complete:
+  get:
+    tags: [Authentication]
+    operationId: dingtalkQrComplete
+    responses: { '200': { description: 手机端极简扫码完成提示页；不跳转业务页面，不签发登录 Cookie，不包含授权码或登录凭据 } }
+/auth/dingtalk/qr/status:
+  get:
+    tags: [Authentication]
+    operationId: getDingtalkQrStatus
+    description: 仅使用 HttpOnly 扫码会话 Cookie 查状态。
+    responses: { '200': { description: 扫码状态, content: { application/json: { schema: { $ref: ../schemas/auth.yaml#/DingtalkQrStatus } } } } }
+/auth/dingtalk/qr/claim:
+  post:
+    tags: [Authentication]
+    operationId: claimDingtalkQrSession
+    description: 原浏览器一次性领取扫码登录结果并设置 refresh 与 CSRF Cookie。
+    responses: { '200': { description: 登录成功, content: { application/json: { schema: { $ref: ../schemas/auth.yaml#/LoginResult } } } }, '400': { description: DINGTALK_AUTH_FAILED } }
 /auth/captcha:
   get:
     tags: [Authentication]
@@ -48,4 +80,4 @@
     operationId: completeInitialPassword
     security: [{ bearerAuth: [] }]
     requestBody: { required: true, content: { application/json: { schema: { type: object, required: [password], properties: { password: { type: string, writeOnly: true } } } } } }
-    responses: { '200': { description: 密码已更新 }, '400': { description: PASSWORD_POLICY_VIOLATION } }
+    responses: { '200': { description: 密码已更新并轮换会话, content: { application/json: { schema: { type: object, required: [token], properties: { token: { type: string } } } } } }, '400': { description: PASSWORD_POLICY_VIOLATION }, '403': { description: PASSWORD_CHANGE_NOT_REQUIRED } }

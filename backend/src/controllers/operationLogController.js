@@ -2,6 +2,7 @@ const OperationLog = require('../models/operation_log');
 const User = require('../models/user');
 const { Op } = require('sequelize');
 const { normalizePagination, MAX_PAGE_SIZE } = require('../constants/pagination');
+const { maskDeviceKeys, redactKeyMetadata } = require('../utils/deviceKeyFormat');
 
 // 安全解析 JSON 的辅助函数
 function safeJsonParse(value) {
@@ -17,7 +18,7 @@ function safeJsonParse(value) {
     try {
       return JSON.parse(value);
     } catch (error) {
-      console.warn('JSON 解析失败:', error.message, '原始值:', value);
+      console.warn('JSON 解析失败:', maskDeviceKeys(error.message));
       // 如果是 [object Object] 这样的字符串，返回一个错误信息对象
       if (value === '[object Object]') {
         return { error: 'Invalid JSON format', originalValue: value };
@@ -74,14 +75,14 @@ const getOperationLogs = async (req, res) => {
 
     res.json({ 
       total: count, 
-      logs: formattedLogs,
+      logs: redactKeyMetadata(formattedLogs),
       page,
       limit
     });
   } catch (err) {
-    console.error('查询操作日志失败:', err);
-    res.status(500).json({ message: '查询操作日志失败', error: err.message });
+    console.error('查询操作日志失败:', maskDeviceKeys(err.message));
+    res.status(500).json({ message: '查询操作日志失败', error: maskDeviceKeys(err.message) });
   }
 };
 
-module.exports = { getOperationLogs }; 
+module.exports = { getOperationLogs };
