@@ -11,7 +11,8 @@ const SUPPORTED_LANGUAGE_CODES = Object.freeze([
   'ro',
   'da',
   'lv',
-  'ru'
+  'ru',
+  'sv'
 ]);
 
 const LANGUAGE_CODE_MAP = Object.freeze(

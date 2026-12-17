@@ -112,7 +112,8 @@
       "ro": "Romanian",
       "da": "Danish",
       "lv": "Latvian",
-      "ru": "Russian"
+      "ru": "Russian",
+      "sv": "Swedish"
     },
     "languageOptions": {
       "zh": "Chinese (zh)",
@@ -125,7 +126,8 @@
       "nl": "Dutch (nl)",
       "sk": "Slovak (sk)",
       "ro": "Romanian (ro)",
-      "da": "Danish (da)"
+      "da": "Danish (da)",
+      "sv": "Swedish (sv)"
     },
     "subsystemOptions": {
       "1": "01: Motion Control Software",

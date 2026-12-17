@@ -997,7 +997,8 @@ export default {
       { label: t('shared.languageOptions.nl'), value: 'nl' },
       { label: t('shared.languageOptions.sk'), value: 'sk' },
       { label: t('shared.languageOptions.ro'), value: 'ro' },
-      { label: t('shared.languageOptions.da'), value: 'da' }
+      { label: t('shared.languageOptions.da'), value: 'da' },
+      { label: t('shared.languageOptions.sv'), value: 'sv' }
     ]
     
     const subsystemOptions = computed(() =>

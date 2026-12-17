@@ -21,7 +21,9 @@ const LANGUAGE_MAP = {
   'nl': 'nl',
   'sk': 'sk',
   'ro': 'ro',
-  'da': 'da'
+  'da': 'da',
+  'sv': 'sv',
+  'sv-SE': 'sv'
 };
 
 // 讯飞API配置

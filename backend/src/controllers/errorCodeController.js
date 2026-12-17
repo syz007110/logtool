@@ -958,7 +958,8 @@ const exportErrorCodesToXML = async (req, res) => {
       'ro': 'ro',      // 罗马尼亚语
       'da': 'da',      // 丹麦语
       'lv': 'lv',      // 拉脱维亚语
-      'ru': 'ru'       // 俄语
+      'ru': 'ru',      // 俄语
+      'sv': 'sv'       // 瑞典语
     };
 
     const targetLang = langMap[language] || 'zh';
@@ -1123,7 +1124,8 @@ const exportMultiLanguageXML = async (req, res) => {
       'ro': 'ro',      // 罗马尼亚语
       'da': 'da',      // 丹麦语
       'lv': 'lv',      // 拉脱维亚语
-      'ru': 'ru'       // 俄语
+      'ru': 'ru',      // 俄语
+      'sv': 'sv'       // 瑞典语
     };
 
     // 转换语言代码

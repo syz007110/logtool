@@ -653,7 +653,8 @@ export default {
           { value: 'ro', label: t('shared.languageNames.ro') },
           { value: 'da', label: t('shared.languageNames.da') },
           { value: 'lv', label: t('shared.languageNames.lv') },
-          { value: 'ru', label: t('shared.languageNames.ru') }
+          { value: 'ru', label: t('shared.languageNames.ru') },
+          { value: 'sv', label: t('shared.languageNames.sv') }
         ]
       }
     }
@@ -679,7 +680,8 @@ export default {
           { value: 'ro', label: t('shared.languageNames.ro') },
           { value: 'da', label: t('shared.languageNames.da') },
           { value: 'lv', label: t('shared.languageNames.lv') },
-          { value: 'ru', label: t('shared.languageNames.ru') }
+          { value: 'ru', label: t('shared.languageNames.ru') },
+          { value: 'sv', label: t('shared.languageNames.sv') }
         ]
       }
     }
@@ -1096,7 +1098,8 @@ export default {
         ro: 'Romania',
         da: 'Denmark',
         lv: 'Latvia',
-        ru: 'Russian'
+        ru: 'Russian',
+        sv: 'Swedish'
       }
       return langMap[lang] || lang
     }

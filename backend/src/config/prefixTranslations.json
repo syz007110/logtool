@@ -13,6 +13,7 @@
       "ro": "Mâna stângă",
       "da": "Venstre hånd",
       "lv": "Kreisā roka",
+      "sv": "Vänster hand",
       "ru": "Левая рука"
     },
     "2": {
@@ -28,6 +29,7 @@
       "ro": "Mâna dreaptă",
       "da": "Højre hånd",
       "lv": "Labā roka",
+      "sv": "Höger hand",
       "ru": "Правая рука"
     },
     "3": {
@@ -43,6 +45,7 @@
       "ro": "Braț 1",
       "da": "Arm 1",
       "lv": "Roka 1",
+      "sv": "Arm 1",
       "ru": "Рука 1"
     },
     "4": {
@@ -58,6 +61,7 @@
       "ro": "Braț 2",
       "da": "Arm 2",
       "lv": "Roka 2",
+      "sv": "Arm 2",
       "ru": "Рука 2"
     },
     "5": {
@@ -73,6 +77,7 @@
       "ro": "Braț 3",
       "da": "Arm 3",
       "lv": "Roka 3",
+      "sv": "Arm 3",
       "ru": "Рука 3"
     },
     "6": {
@@ -88,6 +93,7 @@
       "ro": "Braț 4",
       "da": "Arm 4",
       "lv": "Roka 4",
+      "sv": "Arm 4",
       "ru": "Рука 4"
     },
     "7": {
@@ -103,6 +109,7 @@
       "ro": "Braț 1",
       "da": "Arm 1",
       "lv": "Roka 1",
+      "sv": "Arm 1",
       "ru": "Рука 1"
     },
     "8": {
@@ -118,6 +125,7 @@
       "ro": "Braț 2",
       "da": "Arm 2",
       "lv": "Roka 2",
+      "sv": "Arm 2",
       "ru": "Рука 2"
     },
     "9": {
@@ -133,6 +141,7 @@
       "ro": "Braț 3",
       "da": "Arm 3",
       "lv": "Roka 3",
+      "sv": "Arm 3",
       "ru": "Рука 3"
     },
     "10": {
@@ -148,6 +157,7 @@
       "ro": "Braț 4",
       "da": "Arm 4",
       "lv": "Roka 4",
+      "sv": "Arm 4",
       "ru": "Рука 4"
     },
     "11": {
@@ -163,6 +173,7 @@
       "ro": "IO sclav",
       "da": "Slave IO",
       "lv": "Slave IO",
+      "sv": "Slave IO",
       "ru": "Slave IO"
     },
     "12": {
@@ -178,6 +189,7 @@
       "ro": "IO maestru",
       "da": "Master IO",
       "lv": "Master IO",
+      "sv": "Master IO",
       "ru": "Master IO"
     }
   },
@@ -195,6 +207,7 @@
       "ro": "Articulație 1",
       "da": "Led 1",
       "lv": "Locītava 1",
+      "sv": "Led 1",
       "ru": "Сочленение 1"
     },
     "2": {
@@ -210,6 +223,7 @@
       "ro": "Articulație 2",
       "da": "Led 2",
       "lv": "Locītava 2",
+      "sv": "Led 2",
       "ru": "Сочленение 2"
     },
     "3": {
@@ -225,6 +239,7 @@
       "ro": "Articulație 3",
       "da": "Led 3",
       "lv": "Locītava 3",
+      "sv": "Led 3",
       "ru": "Сочленение 3"
     },
     "4": {
@@ -240,6 +255,7 @@
       "ro": "Articulație 4",
       "da": "Led 4",
       "lv": "Locītava 4",
+      "sv": "Led 4",
       "ru": "Сочленение 4"
     },
     "5": {
@@ -255,6 +271,7 @@
       "ro": "Articulație 5",
       "da": "Led 5",
       "lv": "Locītava 5",
+      "sv": "Led 5",
       "ru": "Сочленение 5"
     },
     "6": {
@@ -270,6 +287,7 @@
       "ro": "Articulație 6",
       "da": "Led 6",
       "lv": "Locītava 6",
+      "sv": "Led 6",
       "ru": "Сочленение 6"
     },
     "7": {
@@ -285,6 +303,7 @@
       "ro": "Articulație 7",
       "da": "Led 7",
       "lv": "Locītava 7",
+      "sv": "Led 7",
       "ru": "Сочленение 7"
     }
   },
@@ -302,6 +321,7 @@
       "ro": "Brazier",
       "da": "Armlæn",
       "lv": "Paduses",
+      "sv": "Armstöd",
       "ru": "Подлокотник"
     },
     "1": {
@@ -317,6 +337,7 @@
       "ro": "Roata stângă",
       "da": "Venstre hjul",
       "lv": "Kreisais ritenis",
+      "sv": "Vänster hjul",
       "ru": "Левое колесо"
     },
     "2": {
@@ -332,6 +353,7 @@
       "ro": "Roata dreaptă",
       "da": "Højre hjul",
       "lv": "Labais ritenis",
+      "sv": "Höger hjul",
       "ru": "Правое колесо"
     },
     "3": {
@@ -347,6 +369,7 @@
       "ro": "Suport",
       "da": "Understøttelse",
       "lv": "Atbalsts",
+      "sv": "Stöd",
       "ru": "Опора"
     },
     "4": {
@@ -362,6 +385,7 @@
       "ro": "Ridicare coloană",
       "da": "Søjlelæftning",
       "lv": "Kolonnas pacelšana",
+      "sv": "Pelarlyft",
       "ru": "Подъём колонны"
     },
     "5": {
@@ -377,6 +401,7 @@
       "ro": "Modul IO",
       "da": "IO-modul",
       "lv": "IO modulis",
+      "sv": "IO-modul",
       "ru": "Модуль ввода-вывода"
     },
     "6": {
@@ -392,6 +417,7 @@
       "ro": "Extensie grindă",
       "da": "Bjælkeudvidelse",
       "lv": "Sijas pagarinājums",
+      "sv": "Balkförlängning",
       "ru": "Выдвижение балки"
     },
     "7": {
@@ -407,6 +433,7 @@
       "ro": "Rotație suspensie principală",
       "da": "Hovedophængningsrotation",
       "lv": "Galvenās piekares rotācija",
+      "sv": "Rotation av huvudupphängning",
       "ru": "Поворот основной подвески"
     },
     "8": {
@@ -422,6 +449,7 @@
       "ro": "Rotație grindă",
       "da": "Bjælkerotation",
       "lv": "Sijas rotācija",
+      "sv": "Balkrotation",
       "ru": "Поворот балки"
     },
     "9": {
@@ -437,6 +465,7 @@
       "ro": "Baterie",
       "da": "Batteri",
       "lv": "Baterija",
+      "sv": "Batteri",
       "ru": "Батарея"
     }
   }

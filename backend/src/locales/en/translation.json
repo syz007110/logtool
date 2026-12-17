@@ -56,7 +56,8 @@
       "ro": "Romanian",
       "da": "Danish",
       "lv": "Latvian",
-      "ru": "Russian"
+      "ru": "Russian",
+      "sv": "Swedish"
     },
     "subsystemOptions": {
       "1": "01: Motion Control Software",
