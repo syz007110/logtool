@@ -1,5 +1,5 @@
 <template>
-  <main class="login-page">
+<main class="login-page" :class="{ 'login-page--preview': preview }">
     <header class="login-page__toolbar"><language-selector /></header>
     <div class="login-page__center">
       <login-card>
@@ -13,13 +13,13 @@
         <p v-else-if="optionsLoading" class="login-page__unavailable" aria-live="polite">{{ $t('shared.loading') }}</p>
         <template v-else>
           <login-method-tabs v-if="!isDingTalk" v-model="activeTab" :show-qr="dingtalkEnabled" :show-password="localLoginEnabled" />
-          <password-login-form v-if="activeTab === 'local'" :loading="loading" :locked-seconds="lockRemainingSeconds" :feedback-kind="feedbackKind" :require-captcha="requireCaptcha" :captcha-svg="captchaSvg" :captcha-error="captchaError" :error-message="formError" show-remember @submit="submitLocal" @refresh-captcha="fetchCaptcha" @clear-captcha-error="clearCaptchaError" />
+          <password-login-form v-if="activeTab === 'local'" :loading="loading" :locked-seconds="lockRemainingSeconds" :feedback-kind="feedbackKind" :require-captcha="requireCaptcha" :captcha-svg="captchaSvg" :captcha-error="captchaError" :error-message="formError" show-remember @submit="handleLoginSubmit" @refresh-captcha="fetchCaptcha" @clear-captcha-error="clearCaptchaError" />
           <dingtalk-qr-login v-else-if="dingtalkEnabled" :qr-data-url="qrDataUrl" :error="qrError" :in-app-error="dingFailed" :in-app-loading="dingLoading" :in-dingtalk="isDingTalk" @refresh="startQrSession" @in-app-login="loginFromDingtalk" />
           <auth-status-panel v-else :title="$t('login.configurationUnavailableTitle')" :message="$t('auth.configurationUnavailable')" :action-label="$t('shared.retry')" @retry="loadLoginOptions" />
         </template>
       </login-card>
     </div>
-    <footer class="login-page__footer">
+    <footer v-if="!preview" class="login-page__footer">
       <router-link v-if="isEmergency" to="/login">{{ $t('login.backToNormalLogin') }}</router-link>
       <router-link v-else-if="!optionsError" to="/admin/login">{{ $t('login.emergencyTitle') }}</router-link>
     </footer>
@@ -35,16 +35,28 @@ import DingtalkQrLogin from '../components/auth/DingtalkQrLogin.vue'
 import AuthStatusPanel from '../components/auth/AuthStatusPanel.vue'
 import { useLogin } from '../composables/useLogin'
 
+const props = defineProps({
+  preview: {
+    type: Boolean,
+    default: false
+  }
+})
+
 const {
   activeTab, isEmergency, isDingTalk, localLoginEnabled, dingtalkEnabled, optionsLoading, optionsError,
   loading, dingLoading, dingFailed, lockRemainingSeconds, feedbackKind, requireCaptcha, captchaSvg, captchaError, formError, qrDataUrl, qrError,
   fetchCaptcha, clearCaptchaError, loadLoginOptions, loginFromDingtalk, startQrSession, submitLocal, submitEmergency
-} = useLogin()
+} = useLogin({ preview: props.preview })
+
+const handleLoginSubmit = (payload) => {
+  if (!props.preview) submitLocal(payload)
+}
 </script>
 
 <style src="../assets/styles/auth-design-tokens.css"></style>
 <style scoped>
 .login-page { box-sizing: border-box; display: flex; flex-direction: column; width: 100%; min-height: 100vh; min-height: 100dvh; background: var(--auth-surface-page); color: var(--auth-text-primary); font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.login-page--preview { min-height: 0; padding: var(--auth-spacing-24); border: 1px solid var(--auth-border-default); border-radius: var(--auth-radius-8); }
 .login-page__toolbar { display: flex; flex: none; align-items: center; justify-content: flex-end; padding: var(--auth-spacing-24) var(--auth-spacing-48); }
 .login-page__center { display: flex; flex: 1 0 auto; align-items: center; justify-content: center; min-width: 0; padding: var(--auth-spacing-24); }
 .login-page__footer { display: flex; flex: none; align-items: center; justify-content: center; padding: var(--auth-spacing-24) 0; }

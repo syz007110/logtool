@@ -61,6 +61,27 @@ Common options:
 
 If your server path or PM2 process name differs, pass the corresponding options.
 
+## Export production database snapshot
+
+On the production server, the snapshot export script reads the running LogTool
+MySQL and PostgreSQL containers and writes a timestamped archive under
+`/root/logtool-snapshots` by default. It does not modify database contents.
+
+```bash
+bash scripts/export-production-snapshot.sh
+```
+
+The script exports the two databases used by the Migration snapshot workflow.
+It creates full data dumps, schema-only dumps, `SHA256SUMS`, and a `.tar.gz`
+archive. Override container names or the output directory when needed:
+
+```bash
+LOGTOOL_SNAPSHOT_OUTPUT_DIR=/root/backups \
+LOGTOOL_MYSQL_CONTAINER=logtool-mysql-1 \
+LOGTOOL_POSTGRES_CONTAINER=logtool-postgres-1 \
+bash scripts/export-production-snapshot.sh
+```
+
 ## 故障码释义规则
 
 释义（explanation）支持占位符、转义表、过滤器及 JSON 规则，解析逻辑见 `backend/src/utils/explanationParser.js`。

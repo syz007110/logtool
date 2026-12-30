@@ -7,14 +7,14 @@ import api from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { qrSessionMode } from './qrSessionPolicy.mjs'
 
-export function useLogin () {
+export function useLogin ({ preview = false } = {}) {
   const { t } = useI18n()
   const route = useRoute()
   const router = useRouter()
   const authStore = useAuthStore()
   const isEmergency = computed(() => route.path === '/admin/login')
-  const isDingTalk = navigator.userAgent.toLowerCase().includes('dingtalk')
-  const activeTab = ref('dingtalk')
+  const isDingTalk = preview ? false : navigator.userAgent.toLowerCase().includes('dingtalk')
+  const activeTab = ref(preview ? 'local' : 'dingtalk')
   const localLoginEnabled = ref(false)
   const dingtalkEnabled = ref(false)
   const optionsLoading = ref(true)
@@ -221,6 +221,12 @@ export function useLogin () {
   }
 
   async function loadLoginOptions () {
+    if (preview) {
+      localLoginEnabled.value = true
+      dingtalkEnabled.value = false
+      optionsLoading.value = false
+      return
+    }
     if (optionsLoading.value && !optionsError.value) return
     optionsLoading.value = true
     optionsError.value = false

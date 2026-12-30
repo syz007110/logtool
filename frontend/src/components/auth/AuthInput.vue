@@ -26,7 +26,7 @@ defineExpose({ focus: () => input.value?.focus() })
 
 <style scoped>
 .auth-input { box-sizing: border-box; display: flex; align-items: center; width: 100%; height: var(--auth-control-height); padding: 0 var(--auth-spacing-12); border: 1px solid var(--auth-border-default); border-radius: var(--auth-radius-4); background: var(--auth-surface-card); }
-.auth-input:focus-within { border-color: var(--auth-selection); box-shadow: 0 0 0 2px rgba(20, 71, 230, .08); }
+.auth-input:focus-within { border-color: var(--auth-selection); box-shadow: 0 0 0 2px var(--auth-focus-ring); }
 .auth-input--invalid { border-color: var(--auth-border-danger); }
 .auth-input--disabled { background: var(--auth-surface-subtle); }
 input:disabled { cursor: not-allowed; }

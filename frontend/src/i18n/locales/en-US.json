@@ -1,4 +1,25 @@
 {
+  "designSystem": {
+    "eyebrow": "LogTool desktop design system",
+    "title": "Design tokens and component preview",
+    "intro": "The executable frontend design system and live acceptance workspace. Reuse its tokens, components, and page patterns for every page.",
+    "desktopOnly": "Desktop",
+    "sourceOfTruth": "唯一可执行的前端设计来源",
+    "tabs": { "overview": "Workspace", "tokens": "Design tokens", "components": "Components", "states": "States", "patterns": "Page patterns" },
+    "sections": { "colors": "Semantic colors", "primitives": "Primitive tokens", "type": "Type scale", "spacing": "Spacing", "buttons": "Buttons", "inputs": "Inputs and forms", "selection": "Selection controls", "containers": "Cards and containers", "statuses": "Feedback and states", "empty": "Empty state", "dialog": "Dialog", "workflow": "From design to acceptance", "workflowEyebrow": "Single source of truth", "patternEyebrow": "Reusable page composition", "listPage": "List page template", "realPageEyebrow": "Real page case", "loginPage": "Login page" },
+    "tokenLayers": { "primitivesEyebrow": "Primitive tokens", "semanticEyebrow": "Semantic tokens" },
+    "principles": { "tokens": "Tokens first", "tokensDescription": "Define colors, dimensions, and states in the token layer instead of scattering raw values across pages.", "components": "Compose with components", "componentsDescription": "Build pages from real base and domain components, then accept component changes in one place.", "evidence": "Live evidence", "evidenceDescription": "Run the workspace inside the Vue app to check styling, interaction, responsiveness, and localization together." },
+    "workflow": { "define": "Define tokens", "defineDescription": "Maintain primitive values and semantic roles in the token files.", "compose": "Compose pages", "composeDescription": "Build real pages from base components and reusable patterns.", "accept": "Accept live", "acceptDescription": "Verify component states, edge cases, and screen sizes here." },
+    "tokens": { "page": "Page background", "subtleBackground": "Subtle background", "card": "Card background", "primaryText": "Primary text", "secondaryText": "Secondary text", "link": "Link text", "border": "Default border", "primaryAction": "Primary action", "black": "Black", "white": "White", "gray50": "Gray 50", "gray200": "Gray 200", "gray500": "Gray 500", "gray900": "Gray 900", "blue50": "Blue 50", "blue700": "Blue 700", "focus": "Focus and selection", "errorBackground": "Error background" },
+    "type": { "display": "Page title and primary information", "body": "Body content uses a clear hierarchy and line height.", "muted": "Supporting and secondary information" },
+    "actions": { "primary": "Primary action", "secondary": "Secondary action", "success": "Success action", "text": "Text action", "loading": "Loading", "disabled": "Disabled", "authButton": "Login button", "openDialog": "Open dialog", "create": "Create" },
+    "labels": { "normalInput": "Text input", "passwordInput": "Password input", "disabledInput": "Disabled input", "select": "Select", "checkbox": "Enable notifications", "radioA": "Option A", "radioB": "Option B", "switch": "Enable live refresh", "card": "Primary card", "subtleCard": "Subtle card", "dialogTitle": "Design system dialog" },
+    "placeholders": { "input": "Enter sample text", "password": "Enter password", "authInput": "Login component input", "select": "Select a status", "search": "Search by name or keyword", "status": "Filter status" },
+    "descriptions": { "dialog": "The dialog demonstrates real BaseDialog behavior and token constraints.", "dialogContent": "This is an interactive component acceptance example. Close it and continue checking other component states.", "loginPage": "This renders the same Login.vue in preview mode, without calling login options, QR, or authentication APIs." },
+    "templates": { "logsTitle": "Log records", "logsDescription": "The list page template combines filters, a table, actions, and pagination." },
+    "table": { "name": "Name", "rowOne": "Device logs 2026-12-21", "rowTwo": "Surgery record pending", "rowThree": "Archived history" },
+    "states": { "disabled": "Not editable", "ready": "Ready for acceptance", "realPage": "Real page", "success": "The operation completed successfully", "warning": "Pay attention to the current state", "error": "The operation failed, check the input", "info": "Additional information", "online": "Online", "pending": "Processing", "offline": "Offline", "unknown": "Unknown", "empty": "There is no data to display" }
+  },
   "shared": {
     "confirm": "Confirm",
     "cancel": "Cancel",

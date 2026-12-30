@@ -28,6 +28,12 @@ export const webRoutes = [
     meta: { requiresAuth: false }
   },
   {
+    path: '/design-system',
+    name: 'DesignSystemPreview',
+    component: () => import('../../views/DesignSystemPreview.vue'),
+    meta: { requiresAuth: true, noSidebar: true }
+  },
+  {
     path: '/batch-analysis/:logIds',
     name: 'BatchAnalysisStandalone',
     component: () => import('../../views/BatchAnalysis.vue'),

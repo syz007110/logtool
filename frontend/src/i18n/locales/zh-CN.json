@@ -1,4 +1,25 @@
 {
+  "designSystem": {
+    "eyebrow": "LogTool 桌面端设计系统",
+    "title": "设计 Token 与组件预览",
+    "intro": "代码设计系统与实时验收台。所有前端页面应优先复用这里的 Token、组件和页面模式。",
+    "desktopOnly": "桌面端",
+    "sourceOfTruth": "前端设计唯一可执行来源",
+    "tabs": { "overview": "工作台", "tokens": "设计 Token", "components": "组件", "states": "状态", "patterns": "页面模式" },
+    "sections": { "colors": "语义颜色", "primitives": "基础 Token", "type": "文字层级", "spacing": "间距", "buttons": "按钮", "inputs": "输入与表单", "selection": "选择控件", "containers": "卡片与容器", "statuses": "反馈与状态", "empty": "空状态", "dialog": "弹窗", "workflow": "从设计到验收", "workflowEyebrow": "Single source of truth", "patternEyebrow": "可复用页面组合", "listPage": "列表页模板", "realPageEyebrow": "真实页面案例", "loginPage": "登录页" },
+    "tokenLayers": { "primitivesEyebrow": "Primitive tokens", "semanticEyebrow": "Semantic tokens" },
+    "principles": { "tokens": "Token 先行", "tokensDescription": "颜色、尺寸和状态先在 Token 层定义，业务页面不散落原始值。", "components": "组件复用", "componentsDescription": "页面由真实基础组件和领域组件组合，组件变更可在此集中验收。", "evidence": "实时证据", "evidenceDescription": "验收台直接运行在 Vue 应用中，同时检查样式、交互、响应式和多语言。" },
+    "workflow": { "define": "定义 Token", "defineDescription": "在设计 Token 文件中维护基础值和语义角色。", "compose": "组合页面", "composeDescription": "用 base 组件和页面模式构造真实业务页面。", "accept": "实时验收", "acceptDescription": "在此页面验证组件状态、边界和不同屏幕尺寸。" },
+    "tokens": { "page": "页面背景", "subtleBackground": "弱背景", "card": "卡片背景", "primaryText": "主要文字", "secondaryText": "次要文字", "link": "链接文字", "border": "默认边框", "primaryAction": "主要操作", "black": "黑色", "white": "白色", "gray50": "灰色 50", "gray200": "灰色 200", "gray500": "灰色 500", "gray900": "灰色 900", "blue50": "蓝色 50", "blue700": "蓝色 700", "focus": "聚焦和选中", "errorBackground": "错误背景" },
+    "type": { "display": "页面标题与主要信息", "body": "正文内容使用清晰的行高和层级。", "muted": "辅助说明和次要信息" },
+    "actions": { "primary": "主要操作", "secondary": "次要操作", "success": "成功操作", "text": "文字操作", "loading": "处理中", "disabled": "不可用", "authButton": "登录页按钮", "openDialog": "打开弹窗", "create": "新建" },
+    "labels": { "normalInput": "普通输入", "passwordInput": "密码输入", "disabledInput": "禁用输入", "select": "选择器", "checkbox": "启用通知", "radioA": "选项 A", "radioB": "选项 B", "switch": "启用实时刷新", "card": "主要卡片", "subtleCard": "次要卡片", "dialogTitle": "设计系统弹窗" },
+    "placeholders": { "input": "输入示例内容", "password": "输入密码", "authInput": "登录组件输入", "select": "请选择状态", "search": "搜索名称或关键词", "status": "筛选状态" },
+    "descriptions": { "dialog": "弹窗展示真实的 BaseDialog 行为和 Token 约束。", "dialogContent": "这是一个可交互的组件验收示例。关闭后可以继续检查其他组件状态。", "loginPage": "这里渲染的是同一个 Login.vue，只以预览模式运行，不调用登录配置、二维码或认证接口。" },
+    "templates": { "logsTitle": "日志记录", "logsDescription": "列表页模板展示筛选、表格、操作和分页的组合方式。" },
+    "table": { "name": "名称", "rowOne": "设备日志 2026-12-21", "rowTwo": "手术记录待处理", "rowThree": "历史归档记录" },
+    "states": { "disabled": "不可编辑", "ready": "可验收", "realPage": "真实页面", "success": "操作已成功完成", "warning": "需要注意当前状态", "error": "操作失败，请检查输入", "info": "这里是补充说明", "online": "在线", "pending": "处理中", "offline": "离线", "unknown": "未知", "empty": "暂无可展示的数据" }
+  },
   "shared": {
     "confirm": "确认",
     "cancel": "取消",

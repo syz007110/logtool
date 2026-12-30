@@ -54,6 +54,11 @@
   --auth-status-error-text: var(--auth-primitive-red-700);
   --auth-status-error-icon: var(--auth-primitive-red-600);
   --auth-menu-shadow: 0 4px 16px rgba(28, 25, 23, .06);
+  --auth-focus-ring: rgba(20, 71, 230, .08);
+  --auth-card-inset-highlight: rgba(255,255,255,.72);
+  --auth-card-highlight: rgba(255,255,255,.72);
+  --auth-card-side-highlight: rgba(255,255,255,.5);
+  --auth-control-check: var(--auth-primitive-white);
   --auth-card-background: linear-gradient(131deg, rgba(255,255,255,.34) 12%, rgba(255,255,255,.18) 46%, rgba(245,250,255,.24) 83%);
   --auth-card-border: var(--auth-primitive-white);
 }
